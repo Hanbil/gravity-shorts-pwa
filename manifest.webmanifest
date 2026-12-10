@@ -1,0 +1,33 @@
+{
+  "name": "KlipJepang — Belajar Bahasa Jepang Lewat Video Pendek",
+  "short_name": "KlipJepang",
+  "description": "Belajar Bahasa Jepang natural lewat klip pendek YouTube 30-60 detik dengan transkrip karaoke, furigana, dan kamus Bahasa Indonesia instan.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#161224",
+  "theme_color": "#161224",
+  "lang": "id",
+  "categories": ["education", "entertainment"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
