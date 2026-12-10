@@ -936,96 +936,31 @@ body {
   text-decoration: none;
 }
 
-/* ==================== AUTOPLAY START OVERLAY ==================== */
-.start-overlay {
+/* ==================== NON-BLOCKING UNMUTE PILL ==================== */
+.unmute-banner {
   position: absolute;
-  inset: 0;
-  background: rgba(16, 12, 28, 0.86);
-  backdrop-filter: blur(12px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  z-index: 70;
-}
-
-.start-card {
-  width: 100%;
-  max-width: 350px;
-  padding: 26px 22px 22px;
-  border-radius: 24px;
-  background: linear-gradient(180deg, #27203e 0%, #1c172e 100%);
-  border: 1px solid rgba(250, 204, 21, 0.3);
-  text-align: center;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
-}
-
-.start-logo {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-  margin-bottom: 14px;
-}
-
-.start-eyebrow {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: var(--accent-green);
-  margin-bottom: 8px;
-}
-
-.start-heading {
-  margin: 0 0 10px;
-  font-size: 23px;
-  font-weight: 700;
-  line-height: 1.25;
-  color: #fff;
-}
-
-.start-desc {
-  margin: 0 0 16px;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--text-id);
-}
-
-.start-clip-preview {
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 12.5px;
-  color: #e2ddf5;
-  margin-bottom: 18px;
-}
-
-.start-cta-btn {
-  width: 100%;
-  padding: 14px 18px;
-  border: 0;
-  border-radius: 14px;
-  background: var(--accent-gold);
-  color: #161224;
-  font-family: inherit;
-  font-size: 15.5px;
-  font-weight: 700;
+  top: calc(12px + var(--safe-top));
+  left: 50%;
+  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  background: rgba(22, 18, 36, 0.86);
+  backdrop-filter: blur(8px);
+  color: var(--accent-gold);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  z-index: 35;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(250, 204, 21, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-.start-cta-btn:active {
-  transform: scale(0.98);
-}
-
-.start-footnote {
-  margin: 14px 0 0;
-  font-size: 11.5px;
-  color: var(--text-muted);
+.unmute-banner:active {
+  transform: translateX(-50%) scale(0.96);
 }
 
 /* ==================== TOAST ==================== */

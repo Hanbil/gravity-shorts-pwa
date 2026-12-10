@@ -21,8 +21,14 @@
 </head>
 <body>
   <div id="app-shell" class="app-shell">
-    <!-- TRUE 1-SWIPE TIKTOK VERTICAL FEED SCROLLER (scroll-snap-type: y mandatory) -->
+    <!-- TRUE 1-SWIPE INFINITE RANDOM TIKTOK VERTICAL FEED SCROLLER -->
     <main id="feed-scroller" class="feed-scroller" aria-label="Feed Video Pendek Bahasa Jepang"></main>
+
+    <!-- Subtle non-blocking sound pill shown ONLY if mobile browser auto-muted initial playback -->
+    <button id="unmute-banner" type="button" class="unmute-banner hidden" aria-label="Nyalakan suara video">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+      <span>Ketuk untuk nyalakan suara</span>
+    </button>
 
     <!-- Anchored Instant Dictionary Popover -->
     <div id="popover-backdrop" class="popover-backdrop hidden" aria-hidden="true"></div>
@@ -53,7 +59,7 @@
       <p id="pop-gloss-context" class="pop-gloss-context"></p>
     </div>
 
-    <!-- Full Transcript Drawer Sheet (optional scroll view so main screen stays 1-swipe TikTok!) -->
+    <!-- Full Transcript Drawer Sheet -->
     <div id="transcript-sheet-modal" class="sheet-modal hidden" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
       <div class="bottom-sheet transcript-sheet">
         <div class="sheet-head">
@@ -87,25 +93,6 @@
         <a id="src-yt-link" href="#" target="_blank" rel="noopener noreferrer" class="src-yt-btn">
           Lihat Video Asli di YouTube ↗
         </a>
-      </div>
-    </div>
-
-    <!-- Autoplay Unlock Welcome Gate (Android Chrome & iOS Safari Compliance) -->
-    <div id="start-overlay" class="start-overlay" role="dialog" aria-modal="true" aria-label="Mulai belajar">
-      <div class="start-card">
-        <img src="./icons/icon.svg" alt="KlipJepang" class="start-logo" />
-        <div class="start-eyebrow">100% BEBAS IKLAN • CC BY 3.0 • JP → ID</div>
-        <h2 class="start-heading">Belajar Bahasa Jepang<br />Sambil Scroll</h2>
-        <p class="start-desc">
-          Geser sekali di mana saja seperti TikTok untuk ganti video. Dilengkapi <strong>furigana</strong>,
-          <strong>glosa real-time</strong>, dan <strong>kamus instan</strong> tanpa iklan YouTube.
-        </p>
-        <div id="start-clip-preview" class="start-clip-preview">Memuat koleksi klip...</div>
-        <button id="btn-start-watching" type="button" class="start-cta-btn">
-          <span>Mulai Menonton</span>
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-        </button>
-        <p class="start-footnote">1x geser atas/bawah di mana saja untuk ganti klip • Ketuk kata untuk arti</p>
       </div>
     </div>
 

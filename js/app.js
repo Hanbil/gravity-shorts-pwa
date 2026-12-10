@@ -1,6 +1,7 @@
 import { DictionaryPopover } from './popover.js';
 
 const STORAGE_OVERRIDE_KEY = 'klipjepang_clips_override_v1';
+const LAST_FIRST_CLIP_KEY = 'klipjepang_last_first_clip_id';
 
 function formatTime(sec) {
   const safe = Math.max(0, Math.floor(sec));
@@ -9,14 +10,59 @@ function formatTime(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function shuffleArray(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+class RandomClipBag {
+  constructor(pool) {
+    this.pool = pool;
+    this.queue = [];
+    this.lastId = null;
+    try {
+      this.lastId = localStorage.getItem(LAST_FIRST_CLIP_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  next(recordAsFirst = false) {
+    if (!this.pool.length) return null;
+    if (this.queue.length === 0) {
+      let bag = shuffleArray(this.pool);
+      // Avoid repeating the immediately preceding clip back-to-back
+      if (bag.length > 1 && this.lastId && bag[0].clip_id === this.lastId) {
+        const swapIdx = 1 + Math.floor(Math.random() * (bag.length - 1));
+        [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
+      }
+      this.queue = bag;
+    }
+    const chosen = this.queue.shift();
+    this.lastId = chosen.clip_id;
+    if (recordAsFirst) {
+      try {
+        localStorage.setItem(LAST_FIRST_CLIP_KEY, chosen.clip_id);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return chosen;
+  }
+}
+
 class SlideController {
-  constructor(clip, index, total, callbacks) {
+  constructor(clip, slideIndex, callbacks) {
     this.clip = clip;
-    this.index = index;
-    this.total = total;
+    this.slideIndex = slideIndex;
     this.callbacks = callbacks;
 
     this.isActiveSlide = false;
+    this.isMediaAttached = false;
     this.activeSentenceIdx = -1;
     this.activeTokenEl = null;
     this.selectedTokenEl = null;
@@ -31,15 +77,15 @@ class SlideController {
   _buildDom() {
     const slide = document.createElement('article');
     slide.className = 'clip-slide';
-    slide.dataset.clipIndex = String(this.index);
+    slide.dataset.slideIndex = String(this.slideIndex);
 
     const avatarUrl = this.clip.channel_avatar_url || './icons/icon.svg';
     const durLabel = `${Math.round(this.clip.duration_sec)} dtk`;
 
     slide.innerHTML = `
-      <section class="video-zone" aria-label="Video klip ${this.index + 1}">
+      <section class="video-zone" aria-label="Video klip">
         <div class="video-stage">
-          <video class="native-video" playsinline webkit-playsinline preload="metadata" src="${this.clip.video_url}"></video>
+          <video class="native-video" playsinline webkit-playsinline preload="none"></video>
           <div class="video-scrim-bottom" aria-hidden="true"></div>
 
           <div class="video-subtitle-overlay" aria-live="polite"></div>
@@ -126,16 +172,16 @@ class SlideController {
   }
 
   _bindSlideEvents(slide) {
-    // Tap video to toggle play/pause (vertical drags still natively scroll .feed-scroller!)
     this.videoStageEl.addEventListener('click', () => {
-      this.callbacks.onEnsureStarted?.();
+      // If auto-muted by browser policy, first tap unmutes smoothly without pausing
+      if (this.callbacks.onVideoTapUnmute?.()) return;
       this.togglePlay(true);
     });
 
     slide.querySelector('.btn-prev').addEventListener('click', () => this.callbacks.onStepClip?.(-1));
     slide.querySelector('.btn-next').addEventListener('click', () => this.callbacks.onStepClip?.(1));
     slide.querySelector('.btn-play-pause').addEventListener('click', () => {
-      this.callbacks.onEnsureStarted?.();
+      this.callbacks.onUserGesture?.();
       this.togglePlay(true);
     });
     slide.querySelector('.btn-mute').addEventListener('click', () => this.callbacks.onToggleMute?.());
@@ -181,9 +227,26 @@ class SlideController {
       this._stopRaf();
       this.progressFillEl.style.width = '100%';
       if (this.isActiveSlide) {
-        this.callbacks.onClipEnded?.(this.index);
+        this.callbacks.onClipEnded?.(this.slideIndex);
       }
     });
+  }
+
+  attachMedia(preloadMode = 'metadata') {
+    if (!this.isMediaAttached) {
+      this.videoEl.src = this.clip.video_url;
+      this.isMediaAttached = true;
+    }
+    this.videoEl.preload = preloadMode;
+  }
+
+  releaseMedia() {
+    this.deactivate();
+    if (this.isMediaAttached) {
+      this.videoEl.removeAttribute('src');
+      this.videoEl.load();
+      this.isMediaAttached = false;
+    }
   }
 
   setMuted(muted) {
@@ -192,15 +255,9 @@ class SlideController {
     this.iconVolOff.classList.toggle('hidden', !muted);
   }
 
-  preload() {
-    if (this.videoEl.preload !== 'auto') {
-      this.videoEl.preload = 'auto';
-    }
-  }
-
-  activate(autoPlay = true, isMuted = false) {
+  activate(isMuted = false) {
     this.isActiveSlide = true;
-    this.preload();
+    this.attachMedia('auto');
     this.setMuted(isMuted);
 
     if (this.videoEl.ended || this.videoEl.currentTime >= this.clip.duration_sec - 0.3) {
@@ -208,13 +265,21 @@ class SlideController {
     }
     this.syncTime(this.videoEl.currentTime);
 
-    if (autoPlay) {
-      const p = this.videoEl.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
+    const playPromise = this.videoEl.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Mobile browser blocked unmuted autoplay: fall back instantly to muted autoplay with subtle unmute pill
+        if (!this.videoEl.muted) {
+          this.setMuted(true);
+          this.callbacks.onAutoMutedFallback?.();
+          const mutedAttempt = this.videoEl.play();
+          if (mutedAttempt && typeof mutedAttempt.catch === 'function') {
+            mutedAttempt.catch(() => this._updatePlayIcons(false));
+          }
+        } else {
           this._updatePlayIcons(false);
-        });
-      }
+        }
+      });
     }
   }
 
@@ -229,6 +294,7 @@ class SlideController {
   }
 
   togglePlay(showFeedback = false) {
+    this.attachMedia('auto');
     if (this.videoEl.paused) {
       if (this.videoEl.ended) this.videoEl.currentTime = 0;
       const p = this.videoEl.play();
@@ -258,7 +324,8 @@ class SlideController {
   seekToSentence(sentIdx, autoPlay = true) {
     const sent = this.clip.sentences[sentIdx];
     if (!sent) return;
-    this.callbacks.onEnsureStarted?.();
+    this.callbacks.onUserGesture?.();
+    this.attachMedia('auto');
     this.videoEl.currentTime = Math.max(0, sent.start + 0.01);
     this.renderSentenceAt(sentIdx);
     this.syncTime(this.videoEl.currentTime);
@@ -323,6 +390,7 @@ class SlideController {
 
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        this.callbacks.onUserGesture?.();
         this.setSelectedToken(btn);
         this.callbacks.onTokenTap?.(this, token, btn);
       });
@@ -379,7 +447,6 @@ class SlideController {
     this.activeCardSlot.innerHTML = '';
     this.activeCardSlot.appendChild(card);
 
-    // Update compact next-sentence preview card
     const nextSent = sents[clamped + 1];
     if (nextSent) {
       this.nextPreviewCard.querySelector('.next-preview-label').textContent = `Berikutnya (${clamped + 2}/${sents.length}) • Ketuk untuk lompat`;
@@ -405,7 +472,6 @@ class SlideController {
     const progress = Math.max(0, Math.min(1, t / dur));
     this.progressFillEl.style.width = `${(progress * 100).toFixed(2)}%`;
 
-    // Exact 50ms acoustically measured timestamps need only a tiny +0.04s visual lead
     const syncT = t + 0.04;
     const sents = this.clip.sentences;
 
@@ -427,7 +493,6 @@ class SlideController {
       this.renderSentenceAt(displayIdx);
     }
 
-    // During silent gaps / music interludes, clear spoken glow cleanly
     if (activeIdx === -1) {
       if (this.activeTokenEl) {
         this.activeTokenEl.classList.remove('is-speaking');
@@ -492,19 +557,18 @@ class SlideController {
 
 class GravityShortsApp {
   constructor() {
-    this.clips = [];
+    this.clipPool = [];
+    this.bag = null;
     this.slides = [];
     this.activeIndex = 0;
-    this.hasStarted = false;
     this.isMuted = false;
+    this.autoMutedByBrowser = false;
+    this.snapObserver = null;
     this.toastTimer = null;
 
     this.shellEl = document.getElementById('app-shell');
     this.feedScrollerEl = document.getElementById('feed-scroller');
-
-    this.startOverlay = document.getElementById('start-overlay');
-    this.startPreviewEl = document.getElementById('start-clip-preview');
-    this.btnStart = document.getElementById('btn-start-watching');
+    this.unmuteBannerEl = document.getElementById('unmute-banner');
 
     this.sheetModal = document.getElementById('transcript-sheet-modal');
     this.sheetTitle = document.getElementById('sheet-title');
@@ -538,17 +602,22 @@ class GravityShortsApp {
 
     try {
       const clips = await this._loadClips();
-      this.clips = clips.filter((c) => c.status !== 'draft');
-      if (!this.clips.length) throw new Error('Daftar klip kosong');
+      this.clipPool = clips.filter((c) => c.status !== 'draft');
+      if (!this.clipPool.length) throw new Error('Daftar klip kosong');
 
-      const first = this.clips[0];
-      this.startPreviewEl.textContent = `${this.clips.length} klip bebas iklan • Mulai dari "${first.title}" (${Math.round(first.duration_sec)} dtk)`;
+      this.bag = new RandomClipBag(this.clipPool);
+      this._initSnapObserver();
 
-      this._renderAllSlides();
-      this._setupSnapObserver();
+      // Seed initial 4 random clips (first clip guaranteed different from previous launch!)
+      this._appendRandomSlide(true);
+      this._appendRandomSlide(false);
+      this._appendRandomSlide(false);
+      this._appendRandomSlide(false);
+
+      // Immediately activate slide 0 with ZERO startup popup!
+      this._setActiveSlide(0);
     } catch (err) {
-      this.startPreviewEl.textContent = `Gagal memuat klip: ${err.message}`;
-      this.showToast('Gagal memuat data klip.');
+      this.showToast(`Gagal memuat klip: ${err.message}`);
     }
   }
 
@@ -564,51 +633,84 @@ class GravityShortsApp {
     } catch {
       // ignore stale storage
     }
-    const res = await fetch('./data/clips.json?v=2.2', { cache: 'no-cache' });
+    const res = await fetch('./data/clips.json?v=2.3', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     return Array.isArray(data) ? data : data.clips || [];
   }
 
-  _renderAllSlides() {
-    this.feedScrollerEl.innerHTML = '';
-    this.slides = this.clips.map((clip, idx) => {
-      const controller = new SlideController(clip, idx, this.clips.length, {
-        onEnsureStarted: () => this._dismissStartOverlay(false),
-        onStepClip: (delta) => this.scrollToClip(this.activeIndex + delta),
-        onToggleMute: () => this._toggleMuteAll(),
-        onTokenTap: (slide, token, el) => {
-          slide.pauseForOverlay();
-          this.popover.open(token, el);
-        },
-        onOpenAllSentences: (slide) => this._openFullTranscriptSheet(slide),
-        onOpenSource: (slide) => this._openSourceSheet(slide),
-        onClipEnded: (endedIdx) => {
-          this.popover.close();
-          this.showToast('Lanjut ke klip berikutnya...');
-          this.scrollToClip(endedIdx + 1);
-        },
-      });
-      this.feedScrollerEl.appendChild(controller.el);
-      return controller;
-    });
-  }
-
-  _setupSnapObserver() {
-    const observer = new IntersectionObserver(
+  _initSnapObserver() {
+    this.snapObserver = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
-            const idx = Number(entry.target.dataset.clipIndex);
+            const idx = Number(entry.target.dataset.slideIndex);
             this._setActiveSlide(idx);
           }
         });
       },
       { root: this.feedScrollerEl, threshold: [0.65] }
     );
-    this.slides.forEach((s) => observer.observe(s.el));
-    this.slides[0]?.preload();
-    this.slides[1]?.preload();
+  }
+
+  _appendRandomSlide(isFirst = false) {
+    const clip = this.bag.next(isFirst);
+    if (!clip) return null;
+    const slideIdx = this.slides.length;
+    const controller = new SlideController(clip, slideIdx, {
+      onUserGesture: () => this._unlockAudioIfAutoMuted(),
+      onVideoTapUnmute: () => {
+        if (this.autoMutedByBrowser) {
+          this._unlockAudioIfAutoMuted();
+          return true;
+        }
+        return false;
+      },
+      onAutoMutedFallback: () => {
+        this.isMuted = true;
+        this.autoMutedByBrowser = true;
+        this.slides.forEach((s) => s.setMuted(true));
+        this.unmuteBannerEl.classList.remove('hidden');
+      },
+      onStepClip: (delta) => {
+        this._unlockAudioIfAutoMuted();
+        this.scrollToSlide(this.activeIndex + delta);
+      },
+      onToggleMute: () => this._toggleMuteAll(),
+      onTokenTap: (slide, token, el) => {
+        slide.pauseForOverlay();
+        this.popover.open(token, el);
+      },
+      onOpenAllSentences: (slide) => this._openFullTranscriptSheet(slide),
+      onOpenSource: (slide) => this._openSourceSheet(slide),
+      onClipEnded: (endedIdx) => {
+        this.popover.close();
+        this.scrollToSlide(endedIdx + 1);
+      },
+    });
+    controller.setMuted(this.isMuted);
+    this.slides.push(controller);
+    this.feedScrollerEl.appendChild(controller.el);
+    this.snapObserver.observe(controller.el);
+    return controller;
+  }
+
+  _ensureInfiniteBuffer(currentIdx) {
+    // Always keep at least 3 random slides queued ahead for seamless endless scrolling
+    while (this.slides.length <= currentIdx + 3) {
+      this._appendRandomSlide(false);
+    }
+    // Keep only nearby slides [currentIdx - 1 .. currentIdx + 1] attached to hardware media decoders
+    this.slides.forEach((slide, i) => {
+      const dist = Math.abs(i - currentIdx);
+      if (dist > 2) {
+        slide.releaseMedia();
+      } else if (i === currentIdx + 1) {
+        slide.attachMedia('auto');
+      } else if (i === currentIdx - 1) {
+        slide.attachMedia('metadata');
+      }
+    });
   }
 
   _setActiveSlide(idx) {
@@ -622,39 +724,40 @@ class GravityShortsApp {
     });
 
     this.activeIndex = idx;
-    this.slides[idx]?.activate(this.hasStarted, this.isMuted);
-    // Preload next slide for instant 0ms playback on next swipe!
-    const nextIdx = (idx + 1) % this.slides.length;
-    this.slides[nextIdx]?.preload();
+    this._ensureInfiniteBuffer(idx);
+    this.slides[idx]?.activate(this.isMuted);
   }
 
-  scrollToClip(targetIdx) {
-    if (!this.slides.length) return;
-    const total = this.slides.length;
-    const wrapped = ((targetIdx % total) + total) % total;
-    const targetSlide = this.slides[wrapped];
+  scrollToSlide(targetIdx) {
+    if (targetIdx < 0) {
+      this.showToast('Sudah di klip paling awal');
+      return;
+    }
+    this._ensureInfiniteBuffer(targetIdx);
+    const targetSlide = this.slides[targetIdx];
     if (!targetSlide) return;
-    this._dismissStartOverlay(false);
     this.feedScrollerEl.scrollTo({ top: targetSlide.el.offsetTop, behavior: 'smooth' });
   }
 
-  _dismissStartOverlay(startPlayback = true) {
-    if (this.hasStarted) return;
-    this.hasStarted = true;
-    this.startOverlay.classList.add('hidden');
-    if ('speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.getVoices();
-      } catch {
-        // ignore
-      }
+  _unlockAudioIfAutoMuted() {
+    if (!this.autoMutedByBrowser) return;
+    this.autoMutedByBrowser = false;
+    this.isMuted = false;
+    this.unmuteBannerEl.classList.add('hidden');
+    this.slides.forEach((s) => s.setMuted(false));
+    const active = this.slides[this.activeIndex];
+    if (active && active.videoEl.paused) {
+      const p = active.videoEl.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
     }
-    if (startPlayback) {
-      this.slides[this.activeIndex]?.activate(true, this.isMuted);
-    }
+    this.showToast('Suara dinyalakan');
   }
 
   _toggleMuteAll() {
+    if (this.autoMutedByBrowser) {
+      this._unlockAudioIfAutoMuted();
+      return;
+    }
     this.isMuted = !this.isMuted;
     this.slides.forEach((s) => s.setMuted(this.isMuted));
     this.showToast(this.isMuted ? 'Suara dimatikan' : 'Suara dinyalakan');
@@ -748,7 +851,7 @@ class GravityShortsApp {
   }
 
   _bindGlobalEvents() {
-    this.btnStart.addEventListener('click', () => this._dismissStartOverlay(true));
+    this.unmuteBannerEl.addEventListener('click', () => this._unlockAudioIfAutoMuted());
 
     this.sheetClose.addEventListener('click', () => this._closeFullTranscriptSheet());
     this.sheetModal.addEventListener('click', (ev) => {
@@ -767,15 +870,17 @@ class GravityShortsApp {
         if (!this.sourceModal.classList.contains('hidden')) this._closeSourceSheet();
         return;
       }
-      if (!this.hasStarted) return;
       if (ev.key === 'ArrowDown' || ev.key === 'j') {
         ev.preventDefault();
-        this.scrollToClip(this.activeIndex + 1);
+        this._unlockAudioIfAutoMuted();
+        this.scrollToSlide(this.activeIndex + 1);
       } else if (ev.key === 'ArrowUp' || ev.key === 'k') {
         ev.preventDefault();
-        this.scrollToClip(this.activeIndex - 1);
+        this._unlockAudioIfAutoMuted();
+        this.scrollToSlide(this.activeIndex - 1);
       } else if (ev.key === ' ') {
         ev.preventDefault();
+        this._unlockAudioIfAutoMuted();
         this.slides[this.activeIndex]?.togglePlay(true);
       } else if (ev.key.toLowerCase() === 'm') {
         this._toggleMuteAll();
