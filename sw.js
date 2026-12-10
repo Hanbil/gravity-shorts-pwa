@@ -1,4 +1,4 @@
-const CACHE_NAME = 'klipjepang-pwa-v1';
+const CACHE_NAME = 'klipjepang-pwa-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,8 +6,6 @@ const APP_SHELL = [
   './manifest.webmanifest',
   './css/styles.css',
   './js/app.js',
-  './js/player.js',
-  './js/transcript.js',
   './js/popover.js',
   './js/admin.js',
   './icons/icon.svg',
@@ -40,10 +38,14 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never intercept cross-origin YouTube/Google requests
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for clips.json so freshly published clips appear promptly
+  // Let browser handle MP4 byte-range streaming directly (essential for iOS Safari <video>)
+  if (url.pathname.endsWith('.mp4') || request.headers.has('range')) {
+    return;
+  }
+
+  // Network-first for clips.json
   if (url.pathname.endsWith('/data/clips.json')) {
     event.respondWith(
       fetch(request)
@@ -57,19 +59,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static app shell
+  // Network-first with cache fallback for app shell so updates reach phones immediately
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const fetchPromise = fetch(request)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    fetch(request)
+      .then((res) => {
+        if (res && res.status === 200) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(request))
   );
 });

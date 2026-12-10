@@ -72,9 +72,13 @@ function renderEditor() {
   const clip = dataset.clips[selectedIdx];
   if (!clip) return;
 
-  const startFloor = Math.floor(clip.start_sec);
-  const endCeil = Math.ceil(clip.end_sec);
-  previewFrameEl.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(clip.youtube_video_id)}?start=${startFloor}&end=${endCeil}&rel=0&playsinline=1" title="Preview YouTube" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+  if (clip.video_url) {
+    previewFrameEl.innerHTML = `<video src="${escapeHtml(clip.video_url)}" controls playsinline style="width:100%;height:100%;background:#000;"></video>`;
+  } else {
+    const startFloor = Math.floor(clip.start_sec);
+    const endCeil = Math.ceil(clip.end_sec);
+    previewFrameEl.innerHTML = `<iframe src="https://www.youtube.com/embed/${encodeURIComponent(clip.youtube_video_id)}?start=${startFloor}&end=${endCeil}&rel=0&playsinline=1" title="Preview YouTube" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+  }
 
   fieldTitle.value = clip.title || '';
   fieldLevel.value = clip.level || 'N4';
