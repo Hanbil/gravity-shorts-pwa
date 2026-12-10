@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build precision audio-synced data/clips.json with mora & punctuation-pause karaoke alignment."""
+"""Build verbatim, acoustically phrase-locked data/clips.json (50ms RMS island alignment)."""
 
 import json
 import re
@@ -39,40 +39,34 @@ def punct(surface: str) -> dict[str, Any]:
     return tok(surface=surface, lemma=surface, pos="punct")
 
 
-def estimate_mora_weight(token: dict[str, Any]) -> float:
-    """Estimate spoken duration weight in Japanese morae (including natural comma/period pauses)."""
-    surf = token["surface"]
+def mora_weight(token: dict[str, Any]) -> float:
+    """Estimate spoken mora weight inside an unbroken acoustic speech island."""
     if token["pos"] == "punct":
-        if surf in ("、", ","):
-            return 2.2
-        if surf in ("。", "？", "！", "?", "!"):
-            return 3.8
+        if token["surface"] in ("、", ","):
+            return 0.9
+        if token["surface"] in ("。", "？", "！", "?", "!"):
+            return 1.2
         return 0.0
-    kana = token["reading"] or surf
-    # Strip combining small y-vowels since they share a mora with preceding kana
+    kana = token["reading"] or token["surface"]
     base = SMALL_Y_RE.sub("", kana)
-    morae = max(len(base), 1)
-    # Slight extra weight for content words vs short single-char particles
-    if token["pos"] == "particle" and morae == 1:
+    m = max(len(base), 1)
+    if token["pos"] == "particle" and m == 1:
         return 0.85
-    return float(morae)
+    return float(m)
 
 
-def assign_word_timestamps(sent_start: float, sent_end: float, tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Distribute word timestamps by Japanese mora count and natural punctuation pauses."""
+def align_island(start: float, end: float, tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Distribute token timestamps strictly inside one measured acoustic speech island."""
     weights = []
-    for idx, t in enumerate(tokens):
-        # Trailing sentence-end punctuation doesn't consume time after last spoken word
-        is_trailing_punct = t["pos"] == "punct" and idx == len(tokens) - 1
-        weights.append(0.0 if is_trailing_punct else estimate_mora_weight(t))
-
+    for i, t in enumerate(tokens):
+        trailing = t["pos"] == "punct" and i == len(tokens) - 1
+        weights.append(0.0 if trailing else mora_weight(t))
     total_w = sum(weights) or 1.0
-    dur = max(sent_end - sent_start, 0.25)
+    dur = max(end - start, 0.12)
 
-    cursor = sent_start
+    cursor = start
     result = [dict(t) for t in tokens]
-    last_spoken_idx = max((i for i, t in enumerate(tokens) if t["pos"] != "punct"), default=-1)
-
+    last_spoken = max((i for i, t in enumerate(tokens) if t["pos"] != "punct"), default=-1)
     for i, t in enumerate(result):
         share = dur * (weights[i] / total_w)
         if t["pos"] == "punct":
@@ -81,30 +75,39 @@ def assign_word_timestamps(sent_start: float, sent_end: float, tokens: list[dict
             cursor += share
         else:
             t_start = round(cursor, 2)
-            t_end = round(sent_end if i == last_spoken_idx else cursor + share, 2)
+            t_end = round(end if i == last_spoken else cursor + share, 2)
             if t_end < t_start:
                 t_end = t_start
             t["start"] = t_start
             t["end"] = t_end
             cursor += share
-
     return result
 
 
-def make_sentence(sid: str, start: float, end: float, text_ja: str, translation_id: str, tokens: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build a complete sentence object with mora-aligned word timestamps."""
+def make_locked_sentence(
+    sid: str,
+    translation_id: str,
+    islands: list[tuple[float, float, list[dict[str, Any]]]],
+) -> dict[str, Any]:
+    """Build a sentence whose sub-phrases are acoustically pinned to exact 50ms islands."""
+    all_tokens: list[dict[str, Any]] = []
+    for seg_start, seg_end, toks in islands:
+        all_tokens.extend(align_island(seg_start, seg_end, toks))
+    text_ja = "".join(t["surface"] for t in all_tokens)
+    sent_start = round(islands[0][0], 2)
+    sent_end = round(islands[-1][1], 2)
     return {
         "id": sid,
-        "start": round(start, 2),
-        "end": round(end, 2),
+        "start": sent_start,
+        "end": sent_end,
         "text_ja": text_ja,
         "translation_id": translation_id,
-        "tokens": assign_word_timestamps(start, end, tokens),
+        "tokens": all_tokens,
     }
 
 
 CURATED_CLIPS: list[dict[str, Any]] = [
-    # ==================== CLIP 1: Kumi Morning (verified against clip_cc_kumi_morning_01.mp4) ====================
+    # ==================== CLIP 1: clip_cc_kumi_morning_01.mp4 ====================
     {
         "clip_id": "clip_cc_kumi_morning_01",
         "youtube_video_id": "elgcH-xnqKQ",
@@ -123,177 +126,202 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "duration_sec": 43.24,
         "status": "published",
         "sentences": [
-            make_sentence(
+            make_locked_sentence(
                 "s1",
-                0.4,
-                4.6,
-                "で、今日は一番最初のレッスンが9時半からあるんですね。",
-                "Nah, hari ini pelajaran pertamaku dimulai jam 9.30 lho.",
+                "Nah, hari ini pelajaran pertamaku mulai jam 9.30 lho.",
                 [
-                    tok("で", "で", None, "de", "conj", "nah / lalu", "lalu; nah (penghubung percakapan)"),
-                    punct("、"),
-                    tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel penanda topik"),
-                    tok("一番", "一番", "いちばん", "ichiban", "adverb", "paling", "nomor satu; paling"),
-                    tok("最初", "最初", "さいしょ", "saisho", "noun", "pertama", "awal; pertama kali"),
-                    tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
-                    tok("レッスン", "レッスン", None, "ressun", "noun", "kelas / les", "pelajaran; kelas mengajar"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("9時半", "9時半", "くじはん", "kuji han", "noun", "jam 9.30", "pukul setengah sepuluh (9:30)"),
-                    tok("から", "から", None, "kara", "particle", "mulai", "mulai dari"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "ada (jadwal/kegiatan)"),
-                    tok("んですね", "んですね", None, "n desu ne", "aux", "lho ya", "penjelas ramah di akhir kalimat"),
-                    punct("。"),
+                    (0.35, 1.15, [
+                        tok("で", "で", None, "de", "conj", "nah", "lalu; nah"),
+                        punct("、"),
+                        tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (1.65, 3.10, [
+                        tok("一番", "一番", "いちばん", "ichiban", "adverb", "paling", "nomor satu; paling"),
+                        tok("最初", "最初", "さいしょ", "saisho", "noun", "pertama", "awal; pertama"),
+                        tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
+                        tok("レッスン", "レッスン", None, "ressun", "noun", "kelas", "pelajaran; kelas"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    ]),
+                    (3.25, 5.55, [
+                        tok("9時半", "9時半", "くじはん", "kuji han", "noun", "jam 9.30", "pukul setengah sepuluh"),
+                        tok("から", "から", None, "kara", "particle", "mulai", "mulai dari"),
+                        tok("ある", "ある", None, "aru", "verb", "ada", "ada (jadwal)"),
+                        tok("んですね", "んですね", None, "n desu ne", "aux", "lho ya", "penjelas ramah"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s2",
-                4.7,
-                7.2,
-                "朝の9時30分からあります。",
                 "Mulai pukul 9.30 pagi.",
                 [
-                    tok("朝", "朝", "あさ", "asa", "noun", "pagi", "pagi hari"),
-                    tok("の", "の", None, "no", "particle", "pada", "partikel penghubung"),
-                    tok("9時30分", "9時30分", "くじさんじゅっぷん", "kuji sanjuppun", "noun", "jam 9.30", "pukul sembilan tiga puluh"),
-                    tok("から", "から", None, "kara", "particle", "mulai", "mulai dari"),
-                    tok("あります", "ある", None, "arimasu", "verb", "ada", "ada (sopan dari ある / aru)"),
-                    punct("。"),
+                    (5.85, 7.75, [
+                        tok("朝", "朝", "あさ", "asa", "noun", "pagi", "pagi hari"),
+                        tok("の", "の", None, "no", "particle", "pada", "partikel penghubung"),
+                        tok("9時30分", "9時30分", "くじさんじゅっぷん", "kuji sanjuppun", "noun", "jam 9.30", "pukul 9 lewat 30 menit"),
+                        tok("から", "から", None, "kara", "particle", "mulai", "mulai dari"),
+                        tok("あります", "ある", None, "arimasu", "verb", "ada", "ada (sopan dari ある)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s3",
-                7.3,
-                10.0,
-                "で、あと30分くらいあるので、",
                 "Jadi karena masih ada sekitar 30 menit lagi,",
                 [
-                    tok("で", "で", None, "de", "conj", "jadi", "lalu; jadi"),
-                    punct("、"),
-                    tok("あと", "あと", None, "ato", "adverb", "tersisa", "masih tersisa; tinggal"),
-                    tok("30分", "30分", "さんじゅっぷん", "sanjuppun", "noun", "30 menit", "tiga puluh menit"),
-                    tok("くらい", "くらい", None, "kurai", "particle", "sekitar", "kira-kira; sekitar"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "ada; tersedia"),
-                    tok("ので", "ので", None, "node", "particle", "karena", "karena; sebab"),
-                    punct("、"),
+                    (8.15, 8.55, [
+                        tok("で", "で", None, "de", "conj", "jadi", "lalu; jadi"),
+                        punct("、"),
+                    ]),
+                    (8.90, 10.80, [
+                        tok("あと", "あと", None, "ato", "adverb", "tersisa", "masih tersisa"),
+                        tok("30分", "30分", "さんじゅっぷん", "sanjuppun", "noun", "30 menit", "tiga puluh menit"),
+                        tok("くらい", "くらい", None, "kurai", "particle", "sekitar", "kira-kira; sekitar"),
+                        tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
+                        tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s4",
-                10.0,
-                13.6,
-                "私はね、朝ご飯がないとちょっとやっていけない人間なので、",
-                "Aku tipe orang yang tidak bisa menjalani hari kalau tidak sarapan,",
+                "Aku tipe orang yang tak kuat menjalani hari kalau tanpa sarapan,",
                 [
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("ね", "ね", None, "ne", "particle", "nih", "partikel pengakrab"),
-                    punct("、"),
-                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "makan pagi; sarapan"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ないと", "ない", None, "nai to", "aux", "kalau tak ada", "jika tidak ada (kondisional -to)"),
-                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
-                    tok("やっていけない", "やっていく", None, "yatte ikenai", "verb", "tak kuat jalan", "tidak sanggup bertahan (potensial negatif やっていく)"),
-                    tok("人間", "人間", "にんげん", "ningen", "noun", "tipe orang", "manusia; orang"),
-                    tok("なので", "なので", None, "nanode", "particle", "karena", "karena merupakan"),
-                    punct("、"),
+                    (11.20, 13.05, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("ね", "ね", None, "ne", "particle", "nih", "partikel pengakrab"),
+                        punct("、"),
+                        tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "makan pagi; sarapan"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("ないと", "ない", None, "nai to", "aux", "kalau tak ada", "jika tidak ada"),
+                    ]),
+                    (13.25, 14.85, [
+                        tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
+                        tok("やっていけない", "やっていく", None, "yatte ikenai", "verb", "tak kuat jalan", "tidak sanggup bertahan (やっていく)"),
+                        tok("人間", "人間", "にんげん", "ningen", "noun", "tipe orang", "manusia; tipe orang"),
+                        tok("なので", "なので", None, "nanode", "particle", "karena", "karena merupakan"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s5",
-                13.7,
-                16.4,
-                "今から朝ご飯を作っていきたいと思います。",
                 "Mulai sekarang aku mau membuat sarapan.",
                 [
-                    tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "mulai sekarang"),
-                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "sarapan"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("作っていきたい", "作る", "つくっていきたい", "tsukutte ikitai", "verb", "ingin buat", "ingin mulai membuat (dari 作る / tsukuru)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "berniat; saya rasa (dari と思う)"),
-                    punct("。"),
+                    (15.15, 16.50, [
+                        tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "mulai sekarang"),
+                        tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "sarapan"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    ]),
+                    (16.65, 17.60, [
+                        tok("作っていきたい", "作る", "つくっていきたい", "tsukutte ikitai", "verb", "ingin buat", "ingin mulai membuat (作る)"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berencana (と思う)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s6",
-                16.8,
-                22.4,
-                "えっと、こんな感じですごい生活感丸出しのキッチンなんですが、お許しください。",
-                "Emm, begini penampakan dapurku yang apa adanya banget, mohon dimaklumi ya.",
+                "Emm, dapurku apa adanya banget seperti ini, mohon dimaklumi ya.",
                 [
-                    tok("えっと", "えっと", None, "etto", "interjection", "emm", "kata jeda saat berpikir"),
-                    punct("、"),
-                    tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
-                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "kesan; suasana"),
-                    tok("で", "で", None, "de", "particle", "dengan", "dengan kondisi"),
-                    tok("すごい", "すごい", None, "sugoi", "adj", "sangat", "luar biasa; sangat"),
-                    tok("生活感", "生活感", "せいかつかん", "seikatsukan", "noun", "kesan keseharian", "nuansa keseharian rumah yang apa adanya"),
-                    tok("丸出し", "丸出し", "まるだし", "marudashi", "noun", "apa adanya", "terbuka jelas apa adanya"),
-                    tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
-                    tok("キッチン", "キッチン", None, "kitchin", "noun", "dapur", "dapur"),
-                    tok("なんですが", "なんですが", None, "nan desu ga", "aux", "memang sih", "penghalus kalimat sopan"),
-                    punct("、"),
-                    tok("お許しください", "許す", "おゆるしください", "oyurushi kudasai", "verb", "mohon maklumi", "mohon maafkan/maklumi (hormat dari 許す / yurusu)"),
-                    punct("。"),
+                    (18.25, 18.75, [
+                        tok("えっと", "えっと", None, "etto", "interjection", "emm", "kata jeda berpikir"),
+                        punct("、"),
+                    ]),
+                    (19.10, 20.55, [
+                        tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
+                        tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "kesan; tampilan"),
+                        tok("で", "で", None, "de", "particle", "dengan", "dengan"),
+                        tok("すごい", "すごい", None, "sugoi", "adj", "sangat", "sangat; luar biasa"),
+                        tok("生活感", "生活感", "せいかつかん", "seikatsukan", "noun", "kesan keseharian", "nuansa keseharian rumah"),
+                    ]),
+                    (20.70, 21.85, [
+                        tok("丸出し", "丸出し", "まるだし", "marudashi", "noun", "apa adanya", "terbuka apa adanya"),
+                        tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
+                        tok("キッチン", "キッチン", None, "kitchin", "noun", "dapur", "dapur"),
+                        tok("なんですが", "なんですが", None, "nan desu ga", "aux", "memang sih", "penghalus sopan"),
+                        punct("、"),
+                    ]),
+                    (21.85, 22.85, [
+                        tok("お許しください", "許す", "おゆるしください", "oyurushi kudasai", "verb", "mohon maklumi", "mohon dimaklumi (許す)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s7",
-                23.1,
-                30.2,
-                "今日の朝ご飯は、ご飯と納豆とお味噌汁を食べたいと思います。",
                 "Sarapan hari ini, aku mau makan nasi, natto, dan sup miso.",
                 [
-                    tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
-                    tok("の", "の", None, "no", "particle", "untuk", "partikel penghubung"),
-                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "sarapan"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    punct("、"),
-                    tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "nasi", "nasi; makanan"),
-                    tok("と", "と", None, "to", "particle", "dan", "dan"),
-                    tok("納豆", "納豆", "なっとう", "nattō", "noun", "natto", "kedelai fermentasi khas Jepang (natto)"),
-                    tok("と", "と", None, "to", "particle", "dan", "dan"),
-                    tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso tradisional Jepang"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (dari 食べる / taberu)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya ingin/berencana"),
-                    punct("。"),
+                    (23.05, 24.40, [
+                        tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
+                        tok("の", "の", None, "no", "particle", "untuk", "partikel penghubung"),
+                        tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "sarapan"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        punct("、"),
+                    ]),
+                    (24.95, 26.50, [
+                        tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "nasi", "nasi"),
+                        tok("と", "と", None, "to", "particle", "dan", "dan"),
+                        punct("、"),
+                    ]),
+                    (27.20, 28.25, [
+                        tok("納豆", "納豆", "なっとう", "nattō", "noun", "natto", "kedelai fermentasi (natto)"),
+                        tok("と", "と", None, "to", "particle", "dan", "dan"),
+                        punct("、"),
+                    ]),
+                    (28.50, 31.85, [
+                        tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (食べる)"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berencana"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s8",
-                30.9,
-                34.2,
-                "お味噌汁用のお湯を沸かします。",
                 "Aku merebus air panas untuk sup miso.",
                 [
-                    tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso"),
-                    tok("用", "用", "よう", "yō", "noun", "untuk", "khusus untuk / keperluan"),
-                    tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
-                    tok("お湯", "お湯", "おゆ", "oyu", "noun", "air panas", "air panas"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("沸かします", "沸かす", "わかします", "wakashimasu", "verb", "merebus", "mendidihkan air (sopan dari 沸かす / wakasu)"),
-                    punct("。"),
+                    (32.10, 34.90, [
+                        tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso"),
+                        tok("用", "用", "よう", "yō", "noun", "untuk", "khusus untuk"),
+                        tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
+                        tok("お湯", "お湯", "おゆ", "oyu", "noun", "air panas", "air panas"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("沸かします", "沸かす", "わかします", "wakashimasu", "verb", "merebus", "mendidihkan air (沸かす)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s9",
-                36.5,
-                39.6,
-                "お湯を沸かします。はい。",
-                "Merebus air panas. Ya!",
+                "Boil water, merebus air panas. Ya, lalu...",
                 [
-                    tok("お湯", "お湯", "おゆ", "oyu", "noun", "air panas", "air panas"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("沸かします", "沸かす", "わかします", "wakashimasu", "verb", "merebus", "mendidihkan air (dari 沸かす)"),
-                    punct("。"),
-                    tok("はい", "はい", None, "hai", "interjection", "ya / oke", "iya; oke"),
-                    punct("。"),
+                    (35.85, 36.85, [
+                        tok("boil water", "boil water", None, "boil water", "noun", "rebus air (EN)", "istilah bahasa Inggris: merebus air"),
+                        punct("、"),
+                    ]),
+                    (37.00, 39.50, [
+                        tok("お湯", "お湯", "おゆ", "oyu", "noun", "air panas", "air panas"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("沸かします", "沸かす", "わかします", "wakashimasu", "verb", "merebus", "mendidihkan air (沸かす)"),
+                        punct("。"),
+                    ]),
+                    (39.75, 40.55, [
+                        tok("はい", "はい", None, "hai", "interjection", "ya", "iya; oke"),
+                        punct("。"),
+                    ]),
+                    (40.70, 42.10, [
+                        tok("で", "で", None, "de", "conj", "lalu", "lalu; selanjutnya"),
+                        punct("、"),
+                    ]),
                 ],
             ),
         ],
     },
-    # ==================== CLIP 2: Kumi Park (verified against clip_cc_kumi_park_02.mp4) ====================
+    # ==================== CLIP 2: clip_cc_kumi_park_02.mp4 ====================
     {
         "clip_id": "clip_cc_kumi_park_02",
         "youtube_video_id": "_MBWAoSS6SU",
@@ -312,207 +340,276 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "duration_sec": 55.97,
         "status": "published",
         "sentences": [
-            make_sentence(
+            make_locked_sentence(
                 "s1",
-                0.2,
-                3.7,
-                "まずはこちらの遊具、何というか知っていますか？",
-                "Pertama, apakah kamu tahu apa nama wahana bermain yang ini?",
+                "Pertama, apakah kamu tahu nama wahana bermain ini?",
                 [
-                    tok("まずは", "まず", None, "mazu wa", "adverb", "pertama-tama", "pertama-tama"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (bentuk sopan)"),
-                    tok("の", "の", None, "no", "particle", "milik", "partikel penghubung"),
-                    tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana bermain", "peralatan/wahana taman bermain"),
-                    punct("、"),
-                    tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
-                    tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa / namanya"),
-                    tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "mengetahui; tahu (dari 知る / shiru)"),
-                    tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
-                    punct("？"),
+                    (0.35, 2.25, [
+                        tok("まずは", "まず", None, "mazu wa", "adverb", "pertama-tama", "pertama-tama"),
+                        tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (sopan)"),
+                        tok("の", "の", None, "no", "particle", "milik", "partikel penghubung"),
+                        tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana bermain", "alat permainan taman"),
+                        punct("、"),
+                    ]),
+                    (2.35, 3.65, [
+                        tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
+                        tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
+                        tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu (知る)"),
+                        tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
+                        punct("？"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s2",
-                6.2,
-                10.1,
-                "はい、こちらは滑り台と呼ばれます。",
+                "Tiga, dua, satu!",
+                [
+                    (4.25, 4.75, [
+                        tok("三", "三", "さん", "san", "noun", "tiga (3)", "angka tiga"),
+                        punct("、"),
+                    ]),
+                    (5.05, 5.55, [
+                        tok("二", "二", "に", "ni", "noun", "dua (2)", "angka dua"),
+                        punct("、"),
+                    ]),
+                    (5.85, 6.35, [
+                        tok("一", "一", "いち", "ichi", "noun", "satu (1)", "angka satu"),
+                        punct("！"),
+                    ]),
+                ],
+            ),
+            make_locked_sentence(
+                "s3",
                 "Ya, yang ini disebut perosotan (suberidai).",
                 [
-                    tok("はい", "はい", None, "hai", "interjection", "ya", "iya; betul"),
-                    punct("、"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (sopan)"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("滑り台", "滑り台", "すべりだい", "suberidai", "noun", "perosotan", "perosotan di taman bermain"),
-                    tok("と", "と", None, "to", "particle", "sebagai", "partikel penanda sebutan"),
-                    tok("呼ばれます", "呼ぶ", "よばれます", "yobaremasu", "verb", "disebut", "dipanggil; disebut (pasif sopan dari 呼ぶ / yobu)"),
-                    punct("。"),
+                    (6.65, 7.10, [
+                        tok("はい", "はい", None, "hai", "interjection", "ya", "iya; betul"),
+                        punct("、"),
+                    ]),
+                    (7.40, 7.85, [
+                        tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (sopan)"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (7.90, 8.75, [
+                        tok("滑り台", "滑り台", "すべりだい", "suberidai", "noun", "perosotan", "perosotan taman bermain"),
+                    ]),
+                    (8.85, 10.15, [
+                        tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
+                        tok("呼ばれます", "呼ぶ", "よばれます", "yobaremasu", "verb", "disebut", "disebut (pasif 呼ぶ)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
-                "s3",
-                10.6,
-                13.3,
-                "次はこちらの遊具です。",
-                "Berikutnya adalah wahana yang ini.",
-                [
-                    tok("次", "次", "つぎ", "tsugi", "noun", "berikutnya", "selanjutnya; berikutnya"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (sopan)"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana bermain", "alat permainan taman"),
-                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
-                    punct("。"),
-                ],
-            ),
-            make_sentence(
+            make_locked_sentence(
                 "s4",
-                13.5,
-                16.3,
-                "これは何というか知っていますか？",
-                "Apakah kamu tahu apa nama wahana ini?",
+                "Berikutnya adalah wahana ini. Tahukah kamu namanya?",
                 [
-                    tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
-                    tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
-                    tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu (dari 知る)"),
-                    tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
-                    punct("？"),
+                    (11.10, 11.65, [
+                        tok("次", "次", "つぎ", "tsugi", "noun", "berikutnya", "berikutnya"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (12.00, 13.40, [
+                        tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (sopan)"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana bermain", "alat permainan taman"),
+                        tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                        punct("。"),
+                    ]),
+                    (14.40, 15.75, [
+                        tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
+                        tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
+                    ]),
+                    (15.95, 16.85, [
+                        tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu (知る)"),
+                        tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
+                        punct("？"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s5",
-                20.1,
-                26.1,
-                "はい、こちらの遊具はブランコと呼ばれます。ブランコです。",
+                "Tiga, dua, satu!",
+                [
+                    (17.55, 18.05, [
+                        tok("三", "三", "さん", "san", "noun", "tiga (3)", "angka tiga"),
+                        punct("、"),
+                    ]),
+                    (18.45, 18.95, [
+                        tok("二", "二", "に", "ni", "noun", "dua (2)", "angka dua"),
+                        punct("、"),
+                    ]),
+                    (19.30, 19.80, [
+                        tok("一", "一", "いち", "ichi", "noun", "satu (1)", "angka satu"),
+                        punct("！"),
+                    ]),
+                ],
+            ),
+            make_locked_sentence(
+                "s6",
                 "Ya, wahana ini disebut ayunan (buranko). Ayunan.",
                 [
-                    tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
-                    punct("、"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "ini", "ini"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("ブランコ", "ブランコ", None, "buranko", "noun", "ayunan", "ayunan"),
-                    tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
-                    tok("呼ばれます", "呼ぶ", "よばれます", "yobaremasu", "verb", "disebut", "disebut (pasif dari 呼ぶ)"),
-                    punct("。"),
-                    tok("ブランコ", "ブランコ", None, "buranko", "noun", "ayunan", "ayunan"),
-                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
-                    punct("。"),
+                    (20.60, 21.10, [
+                        tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
+                        punct("、"),
+                    ]),
+                    (21.35, 22.55, [
+                        tok("こちら", "こちら", None, "kochira", "noun", "ini", "ini"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (23.05, 23.90, [
+                        tok("ブランコ", "ブランコ", None, "buranko", "noun", "ayunan", "ayunan"),
+                    ]),
+                    (23.95, 24.90, [
+                        tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
+                        tok("呼ばれます", "呼ぶ", "よばれます", "yobaremasu", "verb", "disebut", "disebut (呼ぶ)"),
+                        punct("。"),
+                    ]),
+                    (25.05, 26.45, [
+                        tok("ブランコ", "ブランコ", None, "buranko", "noun", "ayunan", "ayunan"),
+                        tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
-                "s6",
-                26.7,
-                32.1,
-                "はい、今日も安定に私の姉がスペシャルゲストとして来てくれています。",
+            make_locked_sentence(
+                "s7",
                 "Ya, hari ini seperti biasa kakak perempuanku hadir sebagai bintang tamu spesial.",
                 [
-                    tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
-                    punct("、"),
-                    tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
-                    tok("も", "も", None, "mo", "particle", "juga", "juga"),
-                    tok("安定に", "安定", "あんていに", "antei ni", "adverb", "seperti biasa", "konsisten; seperti biasa"),
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
-                    tok("姉", "姉", "あね", "ane", "noun", "kakak perempuan", "kakak perempuan (sendiri)"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("スペシャルゲスト", "スペシャルゲスト", None, "supesharu gesuto", "noun", "tamu spesial", "bintang tamu spesial"),
-                    tok("として", "として", None, "to shite", "particle", "sebagai", "sebagai; dalam peran"),
-                    tok("来てくれています", "来る", "きてくれています", "kite kurete imasu", "verb", "datang menemani", "berkenan datang untukku (来る + てくれる)"),
-                    punct("。"),
+                    (26.80, 28.40, [
+                        tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
+                        punct("、"),
+                        tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
+                        tok("も", "も", None, "mo", "particle", "juga", "juga"),
+                        tok("安定に", "安定", "あんていに", "antei ni", "adverb", "seperti biasa", "konsisten; seperti biasa"),
+                    ]),
+                    (28.50, 29.70, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
+                        tok("姉", "姉", "あね", "ane", "noun", "kakak perempuan", "kakak perempuan"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    ]),
+                    (29.90, 31.25, [
+                        tok("スペシャルゲスト", "スペシャルゲスト", None, "supesharu gesuto", "noun", "tamu spesial", "bintang tamu spesial"),
+                        tok("として", "として", None, "to shite", "particle", "sebagai", "sebagai"),
+                    ]),
+                    (31.35, 32.60, [
+                        tok("来てくれています", "来る", "きてくれています", "kite kurete imasu", "verb", "datang menemani", "berkenan datang (来る + てくれる)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
-                "s7",
-                32.4,
-                37.8,
-                "次はこちらの遊具です。これは何というか知っていますか？",
-                "Berikutnya wahana yang ini. Tahukah kamu apa namanya?",
-                [
-                    tok("次", "次", "つぎ", "tsugi", "noun", "berikutnya", "selanjutnya"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
-                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
-                    punct("。"),
-                    tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
-                    tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
-                    tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu"),
-                    tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
-                    punct("？"),
-                ],
-            ),
-            make_sentence(
+            make_locked_sentence(
                 "s8",
-                38.8,
-                46.3,
-                "これ難しいですね。こちらの遊具はうんていと呼びます。うんていです。",
-                "Yang ini susah ya. Wahana ini disebut palang bergelantung (untei). Untei.",
+                "Berikutnya wahana ini. Tahukah kamu apa namanya?",
                 [
-                    tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
-                    tok("難しい", "難しい", "むずかしい", "muzukashii", "adj", "sulit", "sulit; susah"),
-                    tok("ですね", "ですね", None, "desu ne", "aux", "ya kan", "penegas sopan"),
-                    punct("。"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang panjat bergelantung (monkey bars)"),
-                    tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
-                    tok("呼びます", "呼ぶ", "よびます", "yobimasu", "verb", "menyebut", "memanggil; menyebut (dari 呼ぶ)"),
-                    punct("。"),
-                    tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
-                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
-                    punct("。"),
+                    (33.30, 33.80, [
+                        tok("次", "次", "つぎ", "tsugi", "noun", "berikutnya", "selanjutnya"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (33.85, 35.20, [
+                        tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
+                        tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                        punct("。"),
+                    ]),
+                    (35.75, 37.20, [
+                        tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
+                        tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
+                    ]),
+                    (37.30, 38.20, [
+                        tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu"),
+                        tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
+                        punct("？"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s9",
-                46.6,
-                51.4,
-                "私は昔よくこのうんていを使って遊んでいました。",
-                "Dulu aku sering bermain menggunakan palang ini.",
+                "Yang ini susah ya. Wahana ini disebut monkey bars (untei).",
                 [
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("昔", "昔", "むかし", "mukashi", "noun", "dulu", "masa lalu; dahulu kala"),
-                    tok("よく", "よく", None, "yoku", "adverb", "sering", "sering kali"),
-                    tok("この", "この", None, "kono", "adj", "ini", "ini"),
-                    tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("使って", "使う", "つかって", "tsukatte", "verb", "memakai", "menggunakan (bentuk -te dari 使う / tsukau)"),
-                    tok("遊んでいました", "遊ぶ", "あそんでいました", "asonde imashita", "verb", "bermain", "biasa bermain (dari 遊ぶ / asobu)"),
-                    punct("。"),
+                    (39.75, 41.00, [
+                        tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
+                        tok("難しい", "難しい", "むずかしい", "muzukashii", "adj", "sulit", "sulit; susah"),
+                        tok("ですね", "ですね", None, "desu ne", "aux", "ya kan", "penegas sopan"),
+                        punct("。"),
+                    ]),
+                    (41.50, 42.80, [
+                        tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (43.20, 44.15, [
+                        tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang panjat bergelantung"),
+                    ]),
+                    (44.40, 45.50, [
+                        tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
+                        tok("呼びます", "呼ぶ", "よびます", "yobimasu", "verb", "menyebut", "menyebut (呼ぶ)"),
+                        punct("。"),
+                    ]),
+                    (45.65, 46.65, [
+                        tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
+                        tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s10",
-                51.8,
-                55.9,
-                "うんていをしすぎて、よく手に豆ができていました。",
+                "Dulu aku sering bermain memakai palang ini.",
+                [
+                    (46.95, 47.65, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (47.70, 48.10, [
+                        tok("昔", "昔", "むかし", "mukashi", "noun", "dulu", "masa lalu; dulu"),
+                        punct("、"),
+                    ]),
+                    (48.15, 49.75, [
+                        tok("よく", "よく", None, "yoku", "adverb", "sering", "sering kali"),
+                        tok("この", "この", None, "kono", "adj", "ini", "ini"),
+                        tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    ]),
+                    (50.15, 52.15, [
+                        tok("使って", "使う", "つかって", "tsukatte", "verb", "memakai", "menggunakan (使う)"),
+                        tok("遊んでいました", "遊ぶ", "あそんでいました", "asonde imashita", "verb", "bermain", "bermain (遊ぶ)"),
+                        punct("。"),
+                    ]),
+                ],
+            ),
+            make_locked_sentence(
+                "s11",
                 "Saking sering main palang, tanganku sering kapalan.",
                 [
-                    tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("しすぎて", "する", None, "shisugite", "verb", "terlalu sering", "melakukan berlebihan (する + すぎる)"),
-                    punct("、"),
-                    tok("よく", "よく", None, "yoku", "adverb", "sering", "sering kali"),
-                    tok("手", "手", "て", "te", "noun", "tangan", "tangan"),
-                    tok("に", "に", None, "ni", "particle", "di", "pada / di"),
-                    tok("豆", "豆", "まめ", "mame", "noun", "kapalan / lecet", "lepuh atau kapalan di tangan (secara harfiah: kacang)"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("できていました", "できる", None, "dekite imashita", "verb", "terbentuk", "muncul; terbentuk (dari できる)"),
-                    punct("。"),
+                    (52.55, 53.80, [
+                        tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("しすぎて", "する", None, "shisugite", "verb", "terlalu sering", "melakukan berlebihan"),
+                        punct("、"),
+                    ]),
+                    (53.95, 54.50, [
+                        tok("よく", "よく", None, "yoku", "adverb", "sering", "sering kali"),
+                    ]),
+                    (54.75, 55.85, [
+                        tok("手", "手", "て", "te", "noun", "tangan", "tangan"),
+                        tok("に", "に", None, "ni", "particle", "di", "pada / di"),
+                        tok("豆", "豆", "まめ", "mame", "noun", "kapalan / lepuh", "lepuh atau kapalan di tangan"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    ]),
                 ],
             ),
         ],
     },
-    # ==================== CLIP 3: Kumi Dentist (verified against clip_cc_kumi_dentist_03.mp4) ====================
+    # ==================== CLIP 3: clip_cc_kumi_dentist_03.mp4 ====================
     {
         "clip_id": "clip_cc_kumi_dentist_03",
         "youtube_video_id": "u2G04wHzcx8",
@@ -531,195 +628,222 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "duration_sec": 43.76,
         "status": "published",
         "sentences": [
-            make_sentence(
+            make_locked_sentence(
                 "s1",
-                0.0,
-                1.7,
-                "ね、早いね。",
-                "Iya kan, cepat sekali ya (waktu berlalu).",
+                "Ya kan, cepat banget ya.",
                 [
-                    tok("ね", "ね", None, "ne", "particle", "ya kan", "partikel penegas"),
-                    punct("、"),
-                    tok("早い", "早い", "はやい", "hayai", "adj", "cepat", "cepat berlalu"),
-                    tok("ね", "ね", None, "ne", "particle", "ya", "ya"),
-                    punct("。"),
+                    (0.05, 0.45, [
+                        tok("ね", "ね", None, "ne", "particle", "ya kan", "partikel penegas"),
+                        punct("、"),
+                    ]),
+                    (0.65, 1.55, [
+                        tok("早い", "早い", "はやい", "hayai", "adj", "cepat", "cepat berlalu"),
+                        tok("ね", "ね", None, "ne", "particle", "ya", "ya"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s2",
-                1.7,
-                7.2,
-                "私の誕生日も2月にあるので、ちょっと今月はすごいワクワクしてるんですけど",
-                "Karena ulang tahunku juga di bulan Februari, bulan ini aku super bersemangat sih...",
+                "Karena ulang tahunku juga di Februari, bulan ini aku super bersemangat.",
                 [
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
-                    tok("誕生日", "誕生日", "たんじょうび", "tanjōbi", "noun", "ulang tahun", "hari ulang tahun"),
-                    tok("も", "も", None, "mo", "particle", "juga", "juga"),
-                    tok("2月", "2月", "にがつ", "nigatsu", "noun", "Februari", "bulan Februari"),
-                    tok("に", "に", None, "ni", "particle", "di", "partikel waktu"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "jatuh pada; ada"),
-                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
-                    punct("、"),
-                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
-                    tok("今月", "今月", "こんげつ", "kongetsu", "noun", "bulan ini", "bulan ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat; luar biasa"),
-                    tok("ワクワクしてる", "ワクワクする", None, "wakuwaku shiteru", "verb", "bersemangat", "deg-degan antusias / tidak sabar"),
-                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih tapi", "penghubung pengantar"),
+                    (1.70, 3.05, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
+                        tok("誕生日", "誕生日", "たんじょうび", "tanjōbi", "noun", "ulang tahun", "hari ulang tahun"),
+                        tok("も", "も", None, "mo", "particle", "juga", "juga"),
+                    ]),
+                    (3.45, 5.10, [
+                        tok("2月", "2月", "にがつ", "nigatsu", "noun", "Februari", "bulan Februari"),
+                        tok("に", "に", None, "ni", "particle", "di", "partikel waktu"),
+                        tok("ある", "ある", None, "aru", "verb", "ada", "jatuh pada; ada"),
+                        tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                        punct("、"),
+                        tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
+                        tok("今月", "今月", "こんげつ", "kongetsu", "noun", "bulan ini", "bulan ini"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (5.15, 7.10, [
+                        tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat; luar biasa"),
+                        tok("ワクワク", "ワクワク", None, "wakuwaku", "adverb", "bersemangat", "deg-degan antusias"),
+                        tok("してる", "する", None, "shiteru", "verb", "merasa", "sedang merasa"),
+                        tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih", "penghubung pengantar"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s3",
-                7.3,
-                13.8,
-                "私は最近、ずっと電話したくなくて渋ってた歯医者さんに電話をしました。",
-                "Baru-baru ini aku akhirnya menelepon dokter gigi yang dari dulu enggan kutelepon.",
+                "Baru-baru ini aku akhirnya menelepon dokter gigi yang lama kutunda.",
                 [
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("最近", "最近", "さいきん", "saikin", "noun", "baru-baru ini", "akhir-akhir ini"),
-                    punct("、"),
-                    tok("ずっと", "ずっと", None, "zutto", "adverb", "dari dulu", "sejak lama; terus-menerus"),
-                    tok("電話したくなくて", "電話する", "でんわしたくなくて", "denwa shitakunakute", "verb", "tak mau telepon", "tidak ingin menelepon (dari 電話する)"),
-                    tok("渋ってた", "渋る", "しぶってた", "shibutteta", "verb", "menunda-nunda", "enggan; ragu-ragu menunda (dari 渋る / shiburu)"),
-                    tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi / klinik gigi"),
-                    tok("に", "に", None, "ni", "particle", "ke", "partikel tujuan"),
-                    tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("しました", "する", None, "shimashita", "verb", "melakukan", "melakukan (lampau dari する)"),
-                    punct("。"),
+                    (7.45, 8.25, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("最近", "最近", "さいきん", "saikin", "noun", "baru-baru ini", "akhir-akhir ini"),
+                        punct("、"),
+                    ]),
+                    (8.55, 10.95, [
+                        tok("ずっと", "ずっと", None, "zutto", "adverb", "dari dulu", "sejak lama"),
+                        tok("電話したくなくて", "電話する", "でんわしたくなくて", "denwa shitakunakute", "verb", "tak mau telepon", "tidak ingin menelepon"),
+                        tok("渋ってた", "渋る", "しぶってた", "shibutteta", "verb", "menunda", "enggan; ragu-ragu (渋る)"),
+                    ]),
+                    (11.45, 14.35, [
+                        tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi / klinik gigi"),
+                        tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                        tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("しました", "する", None, "shimashita", "verb", "melakukan", "melakukan (lampau する)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s4",
-                14.1,
-                19.1,
-                "えっと私、親知らずがね生えててまだ抜いてなくて。",
                 "Emm aku punya gigi bungsu yang tumbuh dan belum dicabut.",
                 [
-                    tok("えっと", "えっと", None, "etto", "interjection", "emm", "jeda bicara"),
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    punct("、"),
-                    tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi geraham bungsu"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ね", "ね", None, "ne", "particle", "nih", "partikel pengakrab"),
-                    tok("生えてて", "生える", "はえてて", "haetete", "verb", "tumbuh", "sedang tumbuh (dari 生える / haeru)"),
-                    tok("まだ", "まだ", None, "mada", "adverb", "belum", "masih; belum"),
-                    tok("抜いてなくて", "抜く", "ぬいてなくて", "nuitenakute", "verb", "belum dicabut", "belum mencabut (dari 抜く / nuku)"),
-                    punct("。"),
+                    (14.90, 15.25, [
+                        tok("えっと", "えっと", None, "etto", "interjection", "emm", "jeda bicara"),
+                        punct("、"),
+                    ]),
+                    (15.70, 17.50, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi geraham bungsu"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("ね", "ね", None, "ne", "particle", "nih", "partikel pengakrab"),
+                        tok("生えてて", "生える", "はえてて", "haetete", "verb", "tumbuh", "sedang tumbuh (生える)"),
+                    ]),
+                    (17.55, 19.50, [
+                        tok("まだ", "まだ", None, "mada", "adverb", "belum", "masih; belum"),
+                        tok("抜いてなくて", "抜く", "ぬいてなくて", "nuitenakute", "verb", "belum dicabut", "belum mencabut (抜く)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s5",
-                19.1,
-                22.7,
-                "で、その親知らずをアメリカに行くまでに、抜きたいんですけど",
-                "Nah, gigi bungsu itu ingin kucabut sebelum pergi ke Amerika sih...",
+                "Nah, gigi bungsu itu ingin kucabut sebelum pergi ke Amerika.",
                 [
-                    tok("で", "で", None, "de", "conj", "nah", "lalu; nah"),
-                    punct("、"),
-                    tok("その", "その", None, "sono", "adj", "itu", "itu"),
-                    tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi bungsu"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("アメリカ", "アメリカ", None, "Amerika", "noun", "Amerika", "Amerika Serikat"),
-                    tok("に", "に", None, "ni", "particle", "ke", "partikel arah"),
-                    tok("行く", "行く", "いく", "iku", "verb", "pergi", "pergi"),
-                    tok("までに", "までに", None, "made ni", "particle", "sebelum", "paling lambat sebelum"),
-                    punct("、"),
-                    tok("抜きたい", "抜く", "ぬきたい", "nukitai", "verb", "ingin cabut", "ingin mencabut (dari 抜く)"),
-                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih tapi", "penghalus"),
+                    (19.65, 21.10, [
+                        tok("で", "で", None, "de", "conj", "nah", "lalu; nah"),
+                        punct("、"),
+                        tok("その", "その", None, "sono", "adj", "itu", "itu"),
+                        tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi bungsu"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    ]),
+                    (21.45, 22.85, [
+                        tok("アメリカ", "アメリカ", None, "Amerika", "noun", "Amerika", "Amerika Serikat"),
+                        tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                        tok("行く", "行く", "いく", "iku", "verb", "pergi", "pergi"),
+                        tok("までに", "までに", None, "made ni", "particle", "sebelum", "paling lambat sebelum"),
+                        punct("、"),
+                    ]),
+                    (23.55, 24.55, [
+                        tok("抜きたい", "抜く", "ぬきたい", "nukitai", "verb", "ingin cabut", "ingin mencabut (抜く)"),
+                        tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih", "penghalus"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s6",
-                22.8,
-                28.4,
-                "もう怖がりすぎて、ちょっと電話かけるのもめっちゃ怖くて、渋っててずっと",
-                "Saking penakutnya, menelepon saja seram banget, jadi aku tunda terus.",
+                "Saking penakutnya, menelepon saja seram banget, kutunda terus.",
                 [
-                    tok("もう", "もう", None, "mō", "adverb", "sungguh", "sudah; benar-benar"),
-                    tok("怖がりすぎて", "怖がる", "こわがりすぎて", "kowagarisugite", "verb", "terlalu takut", "terlalu penakut (怖がる + すぎる)"),
-                    punct("、"),
-                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "agak"),
-                    tok("電話かける", "電話をかける", "でんわかける", "denwa kakeru", "verb", "menelepon", "melakukan panggilan telepon"),
-                    tok("の", "の", None, "no", "particle", "hal", "nominalizer"),
-                    tok("も", "も", None, "mo", "particle", "bahkan", "juga; bahkan"),
-                    tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
-                    tok("怖くて", "怖い", "こわくて", "kowakute", "adj", "seram", "takut; menyeramkan (dari 怖い)"),
-                    punct("、"),
-                    tok("渋ってて", "渋る", "しぶってて", "shibuttete", "verb", "menunda", "enggan / ragu-ragu"),
-                    tok("ずっと", "ずっと", None, "zutto", "adverb", "terus", "terus-menerus"),
+                    (25.00, 26.55, [
+                        tok("もう", "もう", None, "mō", "adverb", "sungguh", "sudah; benar-benar"),
+                        tok("怖がりすぎて", "怖がる", "こわがりすぎて", "kowagarisugite", "verb", "terlalu takut", "terlalu penakut (怖がる + すぎる)"),
+                        punct("、"),
+                        tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "agak"),
+                        tok("電話かける", "電話をかける", "でんわかける", "denwa kakeru", "verb", "menelepon", "melakukan panggilan"),
+                        tok("の", "の", None, "no", "particle", "hal", "nominalizer"),
+                        tok("も", "も", None, "mo", "particle", "bahkan", "juga; bahkan"),
+                    ]),
+                    (26.60, 28.25, [
+                        tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
+                        tok("怖くて", "怖い", "こわくて", "kowakute", "adj", "seram", "menakutkan (怖い)"),
+                        punct("、"),
+                        tok("渋ってて", "渋る", "しぶってて", "shibuttete", "verb", "menunda", "enggan; ragu-ragu"),
+                        tok("ずっと", "ずっと", None, "zutto", "adverb", "terus", "terus-menerus"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s7",
-                28.5,
-                34.6,
-                "でも、やっとこの前、歯医者さんに電話をして予約を取って、",
-                "Tapi akhirnya tempo hari aku berhasil menelepon dokter gigi dan buat janji,",
+                "Tapi akhirnya tempo hari aku berhasil telepon dokter gigi dan buat janji,",
                 [
-                    tok("でも", "でも", None, "demo", "conj", "tapi", "tetapi"),
-                    punct("、"),
-                    tok("やっと", "やっと", None, "yatto", "adverb", "akhirnya", "akhirnya"),
-                    tok("この前", "この前", "このまえ", "kono mae", "noun", "tempo hari", "belum lama ini; tempo hari"),
-                    punct("、"),
-                    tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi"),
-                    tok("に", "に", None, "ni", "particle", "ke", "ke"),
-                    tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("して", "する", None, "shite", "verb", "melakukan", "melakukan (-te dari する)"),
-                    tok("予約", "予約", "よやく", "yoyaku", "noun", "janji temu", "janji temu; reservasi"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("取って", "取る", "とって", "totte", "verb", "membuat", "mengambil/membuat janji (dari 取る)"),
-                    punct("、"),
+                    (28.50, 29.40, [
+                        tok("でも", "でも", None, "demo", "conj", "tapi", "tetapi"),
+                        punct("、"),
+                        tok("やっと", "やっと", None, "yatto", "adverb", "akhirnya", "akhirnya"),
+                    ]),
+                    (29.70, 31.60, [
+                        tok("この前", "この前", "このまえ", "kono mae", "noun", "tempo hari", "tempo hari"),
+                        punct("、"),
+                        tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi"),
+                        tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                        tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("して", "する", None, "shite", "verb", "melakukan", "melakukan (-te する)"),
+                    ]),
+                    (31.75, 32.95, [
+                        tok("予約", "予約", "よやく", "yoyaku", "noun", "janji temu", "janji temu"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("取って", "取る", "とって", "totte", "verb", "membuat", "membuat janji (取る)"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s8",
-                34.6,
-                38.6,
-                "今度その歯医者さんに行く予約があるんですけど、めっちゃ怖いです。",
-                "Sebentar lagi ada jadwal ke dokter gigi itu, takut banget deh.",
+                "Nanti ada jadwal ke dokter gigi itu, takut banget deh.",
                 [
-                    tok("今度", "今度", "こんど", "kondo", "noun", "nanti", "lain kali; sebentar lagi"),
-                    tok("その", "その", None, "sono", "adj", "itu", "itu"),
-                    tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi"),
-                    tok("に", "に", None, "ni", "particle", "ke", "ke"),
-                    tok("行く", "行く", "いく", "iku", "verb", "pergi", "pergi"),
-                    tok("予約", "予約", "よやく", "yoyaku", "noun", "jadwal", "janji temu"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
-                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "tapi sih", "penghubung"),
-                    punct("、"),
-                    tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
-                    tok("怖い", "怖い", "こわい", "kowai", "adj", "takut", "menakutkan; takut"),
-                    tok("です", "だ", None, "desu", "aux", "sopan", "kopula sopan"),
-                    punct("。"),
+                    (33.25, 34.25, [
+                        tok("今度", "今度", "こんど", "kondo", "noun", "nanti", "nanti; sebentar lagi"),
+                        tok("その", "その", None, "sono", "adj", "itu", "itu"),
+                        tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi"),
+                        tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                    ]),
+                    (34.35, 36.00, [
+                        tok("行く", "行く", "いく", "iku", "verb", "pergi", "pergi"),
+                        tok("予約", "予約", "よやく", "yoyaku", "noun", "jadwal", "janji temu"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
+                        tok("んですけど", "んですけど", None, "n desu kedo", "aux", "tapi sih", "penghubung"),
+                        punct("、"),
+                    ]),
+                    (37.25, 38.50, [
+                        tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
+                        tok("怖い", "怖い", "こわい", "kowai", "adj", "takut", "menakutkan; takut"),
+                        tok("です", "だ", None, "desu", "aux", "sopan", "kopula sopan"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s9",
-                38.8,
-                42.0,
-                "あの親知らず、皆さん抜いた事がありますかね？",
                 "Gigi bungsu itu, kalian pernah mencabutnya tidak ya?",
                 [
-                    tok("あの", "あの", None, "ano", "adj", "itu", "itu"),
-                    tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi bungsu"),
-                    punct("、"),
-                    tok("皆さん", "皆さん", "みなさん", "minasan", "noun", "kalian semua", "semuanya"),
-                    tok("抜いた", "抜く", "ぬいた", "nuita", "verb", "pernah cabut", "mencabut (lampau dari 抜く)"),
-                    tok("事", "事", "こと", "koto", "noun", "pengalaman", "hal; pengalaman"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ありますか", "ある", None, "arimasu ka", "verb", "apakah ada", "apakah pernah (dari ある)"),
-                    tok("ね", "ね", None, "ne", "particle", "ya", "ya"),
-                    punct("？"),
+                    (39.15, 39.65, [
+                        tok("あの", "あの", None, "ano", "interjection", "emm", "kata pengantar"),
+                        punct("、"),
+                    ]),
+                    (39.95, 40.75, [
+                        tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi bungsu"),
+                        punct("、"),
+                    ]),
+                    (40.85, 43.65, [
+                        tok("皆さん", "皆さん", "みなさん", "minasan", "noun", "kalian semua", "semuanya"),
+                        tok("抜いた", "抜く", "ぬいた", "nuita", "verb", "pernah cabut", "mencabut (lampau 抜く)"),
+                        tok("事", "事", "こと", "koto", "noun", "pengalaman", "pengalaman"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("ありますか", "ある", None, "arimasu ka", "verb", "apakah ada", "apakah pernah"),
+                        tok("ね", "ね", None, "ne", "particle", "ya", "ya"),
+                        punct("？"),
+                    ]),
                 ],
             ),
         ],
     },
-    # ==================== CLIP 4: Kumi Lunch (verified against clip_cc_kumi_lunch_04.mp4) ====================
+    # ==================== CLIP 4: clip_cc_kumi_lunch_04.mp4 ====================
     {
         "clip_id": "clip_cc_kumi_lunch_04",
         "youtube_video_id": "F-5s6p_dmgk",
@@ -738,169 +862,204 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "duration_sec": 51.96,
         "status": "published",
         "sentences": [
-            make_sentence(
+            make_locked_sentence(
                 "s1",
-                0.2,
-                2.8,
-                "ご飯を食べたいと思います。",
-                "Aku mau makan dulu.",
+                "Aku mau makan makanan semacam ini.",
                 [
-                    tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "makan / nasi", "nasi; makanan"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (dari 食べる)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya mau/berencana"),
-                    punct("。"),
+                    (0.00, 0.55, [
+                        tok("感じ", "感じ", "かんじ", "kanji", "noun", "semacam ini", "nuansa; semacam"),
+                        tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
+                    ]),
+                    (0.85, 2.35, [
+                        tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "makanan / nasi", "nasi; makanan"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (食べる)"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya mau/berencana"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s2",
-                3.1,
-                10.2,
-                "今日はこの、ゴマのご飯とお味噌汁と納豆を食べたいと思います。",
                 "Hari ini aku mau makan nasi wijen ini, sup miso, dan natto.",
                 [
-                    tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("この", "この", None, "kono", "adj", "ini", "ini"),
-                    punct("、"),
-                    tok("ゴマ", "ゴマ", None, "goma", "noun", "wijen", "biji wijen"),
-                    tok("の", "の", None, "no", "particle", "dengan", "partikel penghubung"),
-                    tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "nasi", "nasi"),
-                    tok("と", "と", None, "to", "particle", "dan", "dan"),
-                    tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso"),
-                    tok("と", "と", None, "to", "particle", "dan", "dan"),
-                    tok("納豆", "納豆", "なっとう", "nattō", "noun", "natto", "natto"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (dari 食べる)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya mau/berencana"),
-                    punct("。"),
+                    (3.05, 3.65, [
+                        tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    ]),
+                    (3.90, 4.30, [
+                        tok("この", "この", None, "kono", "adj", "ini", "ini"),
+                        punct("、"),
+                    ]),
+                    (5.00, 6.45, [
+                        tok("ゴマ", "ゴマ", None, "goma", "noun", "wijen", "biji wijen"),
+                        tok("の", "の", None, "no", "particle", "dengan", "partikel penghubung"),
+                        tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "nasi", "nasi"),
+                        tok("と", "と", None, "to", "particle", "dan", "dan"),
+                        punct("、"),
+                    ]),
+                    (7.55, 8.95, [
+                        tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso"),
+                        tok("と", "と", None, "to", "particle", "dan", "dan"),
+                        punct("、"),
+                    ]),
+                    (9.05, 10.50, [
+                        tok("納豆", "納豆", "なっとう", "nattō", "noun", "natto", "natto"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (食べる)"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berencana"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s3",
-                10.3,
-                15.0,
-                "この後すぐにレッスンがあるので、ちょっと急いで食べていきたいと思います。",
-                "Karena setelah ini langsung ada kelas mengajar, aku mau makan agak cepat ya.",
+                "Karena setelah ini langsung ada kelas, aku mau makan agak cepat.",
                 [
-                    tok("この後", "この後", "このあと", "kono ato", "noun", "setelah ini", "sesudah ini"),
-                    tok("すぐに", "すぐに", None, "sugu ni", "adverb", "langsung", "segera; langsung"),
-                    tok("レッスン", "レッスン", None, "ressun", "noun", "kelas / les", "kelas; pelajaran"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
-                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
-                    punct("、"),
-                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
-                    tok("急いで", "急ぐ", "いそいで", "isoide", "verb", "buru-buru", "tergesa-gesa; cepat (dari 急ぐ / isogu)"),
-                    tok("食べていきたい", "食べる", "たべていきたい", "tabete ikitai", "verb", "ingin makan", "ingin mulai makan (dari 食べる)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berencana"),
-                    punct("。"),
+                    (10.65, 12.45, [
+                        tok("この後", "この後", "このあと", "kono ato", "noun", "setelah ini", "sesudah ini"),
+                        tok("すぐに", "すぐに", None, "sugu ni", "adverb", "langsung", "segera; langsung"),
+                        tok("レッスン", "レッスン", None, "ressun", "noun", "kelas", "kelas; pelajaran"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
+                        tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                        punct("、"),
+                    ]),
+                    (12.65, 14.85, [
+                        tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
+                        tok("急いで", "急ぐ", "いそいで", "isoide", "verb", "buru-buru", "tergesa-gesa (急ぐ)"),
+                        tok("食べていきたい", "食べる", "たべていきたい", "tabete ikitai", "verb", "ingin makan", "ingin makan"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berencana"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s4",
-                27.0,
-                30.8,
-                "今からネイルを変えに行ってきたいと思います。",
+                "Wah, syukurlah! Terima kasih banyak. Tidak susah kan?",
+                [
+                    (21.20, 23.00, [
+                        tok("あー", "あー", None, "ā", "interjection", "wah / oh", "seruan lega"),
+                        punct("、"),
+                        tok("良かった", "良い", "よかった", "yokatta", "adj", "syukurlah", "baguslah; syukurlah (良い)"),
+                        tok("です", "だ", None, "desu", "aux", "sopan", "kopula sopan"),
+                        punct("。"),
+                    ]),
+                    (23.10, 24.45, [
+                        tok("ありがとうございます", "ありがとう", None, "arigatō gozaimasu", "interjection", "terima kasih", "terima kasih banyak"),
+                        punct("。"),
+                    ]),
+                    (24.90, 26.35, [
+                        tok("難しくなかった", "難しい", "むずかしくなかった", "muzukashikunakatta", "adj", "tidak susah?", "tidak sulit (lampau negatif 難しい)"),
+                        punct("？"),
+                    ]),
+                ],
+            ),
+            make_locked_sentence(
+                "s5",
                 "Sekarang aku mau pergi ganti nail art.",
                 [
-                    tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "sekarang ini"),
-                    tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "perawatan kuku / nail art"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("変え", "変える", "かえ", "kae", "verb", "mengganti", "mengubah; mengganti (dari 変える / kaeru)"),
-                    tok("に", "に", None, "ni", "particle", "untuk", "partikel tujuan"),
-                    tok("行ってきたい", "行ってくる", "いってきたい", "itte kitai", "verb", "ingin pergi", "ingin pergi sebentar lalu kembali (dari 行ってくる)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
-                    punct("。"),
+                    (27.20, 30.45, [
+                        tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "mulai sekarang"),
+                        tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "perawatan kuku"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("変え", "変える", "かえ", "kae", "verb", "mengganti", "mengganti (変える)"),
+                        tok("に", "に", None, "ni", "particle", "untuk", "untuk"),
+                        tok("行ってきたい", "行ってくる", "いってきたい", "itte kitai", "verb", "ingin pergi", "ingin pergi sebentar (行ってくる)"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
-                "s5",
-                31.0,
-                33.4,
-                "今のネイルはこんな感じ。",
-                "Kuku aku sekarang seperti ini.",
-                [
-                    tok("今", "今", "いま", "ima", "noun", "sekarang", "sekarang"),
-                    tok("の", "の", None, "no", "particle", "saat ini", "partikel penghubung"),
-                    tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "kuku / nail art"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
-                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "kesan; tampilan"),
-                    punct("。"),
-                ],
-            ),
-            make_sentence(
+            make_locked_sentence(
                 "s6",
-                33.7,
-                38.6,
-                "もう爪がこんな感じでめっちゃ伸びてしまって、すごい長くて何もできないので、",
-                "Kukuku sudah tumbuh panjang banget begini, sampai susah melakukan apa pun, jadi...",
+                "Kukuku sekarang seperti ini.",
                 [
-                    tok("もう", "もう", None, "mō", "adverb", "sudah", "sudah"),
-                    tok("爪", "爪", "つめ", "tsume", "noun", "kuku", "kuku jari"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "begini"),
-                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "kondisi", "kesan; kondisi"),
-                    tok("で", "で", None, "de", "particle", "dengan", "dengan"),
-                    tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
-                    tok("伸びてしまって", "伸びる", "のびてしまって", "nobite shimatte", "verb", "terlanjur panjang", "tumbuh memanjang (伸びる + てしまう)"),
-                    punct("、"),
-                    tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat"),
-                    tok("長くて", "長い", "ながくて", "nagakute", "adj", "panjang", "panjang (dari 長い / nagai)"),
-                    tok("何も", "何も", "なにも", "nani mo", "adverb", "apa pun tak", "tidak ada apa pun (dengan negatif)"),
-                    tok("できない", "できる", None, "dekinai", "verb", "tidak bisa", "tidak dapat melakukan"),
-                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
-                    punct("、"),
+                    (31.65, 33.40, [
+                        tok("今", "今", "いま", "ima", "noun", "sekarang", "sekarang"),
+                        tok("の", "の", None, "no", "particle", "saat ini", "partikel penghubung"),
+                        tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "nail art"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
+                        tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "tampilan; kesan"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s7",
-                39.7,
-                45.2,
-                "新しくネイルのデザインを変えるのと、短くしてもらいに行ってきたいと思います。",
-                "Aku mau mengganti desain kukunya yang baru sekaligus minta dipendekkan.",
+                "Kukuku sudah tumbuh panjang banget sampai tidak bisa berbuat apa-apa.",
                 [
-                    tok("新しく", "新しい", "あたらしく", "atarashiku", "adverb", "secara baru", "baru (dari 新しい / atarashii)"),
-                    tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "nail art"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("デザイン", "デザイン", None, "dezain", "noun", "desain", "desain; motif"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("変える", "変える", "かえる", "kaeru", "verb", "mengganti", "mengubah; mengganti"),
-                    tok("の", "の", None, "no", "particle", "hal", "nominalizer"),
-                    tok("と", "と", None, "to", "particle", "dan", "dan"),
-                    punct("、"),
-                    tok("短く", "短い", "みじかく", "mijikaku", "adverb", "pendek", "pendek (dari 短い / mijikai)"),
-                    tok("してもらい", "してもらう", None, "shite morai", "verb", "minta dibuatkan", "minta dilakukan oleh orang lain"),
-                    tok("に", "に", None, "ni", "particle", "untuk", "untuk"),
-                    tok("行ってきたい", "行ってくる", "いってきたい", "itte kitai", "verb", "ingin pergi", "ingin pergi sebentar"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
-                    punct("。"),
+                    (34.25, 36.70, [
+                        tok("もう", "もう", None, "mō", "adverb", "sudah", "sudah"),
+                        tok("爪", "爪", "つめ", "tsume", "noun", "kuku", "kuku jari"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "begini"),
+                        tok("感じ", "感じ", "かんじ", "kanji", "noun", "kondisi", "kondisi"),
+                        tok("で", "で", None, "de", "particle", "dengan", "dengan"),
+                        tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat"),
+                        tok("伸びてしまって", "伸びる", "のびてしまって", "nobite shimatte", "verb", "terlanjur panjang", "tumbuh panjang (伸びる)"),
+                        punct("、"),
+                    ]),
+                    (37.00, 39.45, [
+                        tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat"),
+                        tok("長くて", "長い", "ながくて", "nagakute", "adj", "panjang", "panjang (長い)"),
+                        tok("何も", "何も", "なにも", "nani mo", "adverb", "apa pun tak", "tidak ada apa pun"),
+                        tok("できない", "できる", None, "dekinai", "verb", "tidak bisa", "tidak dapat melakukan"),
+                        tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s8",
-                46.5,
-                50.8,
-                "今日の服はこんな感じです。じゃあ行ってきます。",
-                "Baju hari ini seperti ini. Kalau begitu aku berangkat dulu ya!",
+                "Aku mau ganti desain kuku baru sekaligus minta dipendekkan.",
                 [
-                    tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
-                    tok("の", "の", None, "no", "particle", "untuk", "partikel penghubung"),
-                    tok("服", "服", "ふく", "fuku", "noun", "pakaian", "baju; pakaian"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
-                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "gaya; tampilan"),
-                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
-                    punct("。"),
-                    tok("じゃあ", "じゃあ", None, "jā", "conj", "kalau begitu", "nah; kalau begitu"),
-                    tok("行ってきます", "行ってくる", "いってきます", "itte kimasu", "interjection", "aku berangkat ya", "salam pamit saat keluar rumah"),
-                    punct("。"),
+                    (39.75, 41.75, [
+                        tok("新しく", "新しい", "あたらしく", "atarashiku", "adverb", "secara baru", "baru (新しい)"),
+                        tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "nail art"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("デザイン", "デザイン", None, "dezain", "noun", "desain", "desain; motif"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("変える", "変える", "かえる", "kaeru", "verb", "mengganti", "mengganti"),
+                        tok("の", "の", None, "no", "particle", "hal", "nominalizer"),
+                        tok("と", "と", None, "to", "particle", "dan", "dan"),
+                        punct("、"),
+                    ]),
+                    (41.90, 45.15, [
+                        tok("短く", "短い", "みじかく", "mijikaku", "adverb", "pendek", "pendek (短い)"),
+                        tok("してもらい", "してもらう", None, "shite morai", "verb", "minta dibuatkan", "minta dilakukan orang lain"),
+                        tok("に", "に", None, "ni", "particle", "untuk", "untuk"),
+                        tok("行ってきたい", "行ってくる", "いってきたい", "itte kitai", "verb", "ingin pergi", "ingin pergi sebentar"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
+                        punct("。"),
+                    ]),
+                ],
+            ),
+            make_locked_sentence(
+                "s9",
+                "Baju hari ini seperti ini. Kalau begitu aku berangkat ya!",
+                [
+                    (47.30, 48.95, [
+                        tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
+                        tok("の", "の", None, "no", "particle", "untuk", "partikel penghubung"),
+                        tok("服", "服", "ふく", "fuku", "noun", "pakaian", "baju; pakaian"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
+                        tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "gaya; tampilan"),
+                        tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                        punct("。"),
+                    ]),
+                    (49.10, 50.85, [
+                        tok("じゃあ", "じゃあ", None, "jā", "conj", "kalau begitu", "nah; kalau begitu"),
+                        tok("行ってきます", "行ってくる", "いってきます", "itte kimasu", "interjection", "aku berangkat", "salam pamit keluar rumah"),
+                        punct("。"),
+                    ]),
                 ],
             ),
         ],
     },
-    # ==================== CLIP 5: Kumi Podcast (verified against clip_cc_kumi_podcast_05.mp4) ====================
+    # ==================== CLIP 5: clip_cc_kumi_podcast_05.mp4 ====================
     {
         "clip_id": "clip_cc_kumi_podcast_05",
         "youtube_video_id": "we6eAG5TfBw",
@@ -919,167 +1078,188 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "duration_sec": 40.88,
         "status": "published",
         "sentences": [
-            make_sentence(
+            make_locked_sentence(
                 "s1",
-                0.2,
-                3.0,
-                "今回の動画も見に来てくれてありがとうございます。",
                 "Terima kasih sudah datang menonton video kali ini juga.",
                 [
-                    tok("今回", "今回", "こんかい", "konkai", "noun", "kali ini", "kali ini"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("動画", "動画", "どうが", "dōga", "noun", "video", "video"),
-                    tok("も", "も", None, "mo", "particle", "juga", "juga"),
-                    tok("見に来てくれて", "見に来る", "みにきてくれて", "mi ni kite kurete", "verb", "datang menonton", "berkenan datang menonton"),
-                    tok("ありがとうございます", "ありがとう", None, "arigatō gozaimasu", "interjection", "terima kasih", "terima kasih banyak (sopan)"),
-                    punct("。"),
+                    (0.05, 1.00, [
+                        tok("今回", "今回", "こんかい", "konkai", "noun", "kali ini", "kali ini"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("動画", "動画", "どうが", "dōga", "noun", "video", "video"),
+                        tok("も", "も", None, "mo", "particle", "juga", "juga"),
+                    ]),
+                    (1.30, 2.40, [
+                        tok("見に来てくれて", "見に来る", "みにきてくれて", "mi ni kite kurete", "verb", "datang menonton", "berkenan datang menonton"),
+                    ]),
+                    (2.55, 3.80, [
+                        tok("ありがとうございます", "ありがとう", None, "arigatō gozaimasu", "interjection", "terima kasih", "terima kasih banyak"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s2",
-                3.1,
-                8.2,
-                "今回はvlog形式と違ってポッドキャストをしてみたいと思います。",
-                "Kali ini berbeda dari format vlog, aku ingin mencoba membuat podcast.",
+                "Kali ini berbeda dari format vlog, aku mau mencoba buat podcast. Yeay!",
                 [
-                    tok("今回", "今回", "こんかい", "konkai", "noun", "kali ini", "kali ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("vlog", "vlog", None, "buirogu", "noun", "vlog", "video blog"),
-                    tok("形式", "形式", "けいしき", "keishiki", "noun", "format", "bentuk; format"),
-                    tok("と", "と", None, "to", "particle", "dengan", "dengan"),
-                    tok("違って", "違う", "ちがって", "chigatte", "verb", "berbeda", "berbeda (dari 違う / chigau)"),
-                    tok("ポッドキャスト", "ポッドキャスト", None, "poddokyasuto", "noun", "podcast", "siaran audio/podcast"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("してみたい", "してみる", None, "shite mitai", "verb", "ingin mencoba", "ingin mencoba melakukan"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
-                    punct("。"),
+                    (4.30, 5.85, [
+                        tok("今回", "今回", "こんかい", "konkai", "noun", "kali ini", "kali ini"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("vlog", "vlog", None, "buirogu", "noun", "vlog", "video blog"),
+                        tok("形式", "形式", "けいしき", "keishiki", "noun", "format", "bentuk; format"),
+                        tok("と", "と", None, "to", "particle", "dengan", "dengan"),
+                        tok("違って", "違う", "ちがって", "chigatte", "verb", "berbeda", "berbeda (違う)"),
+                    ]),
+                    (6.05, 8.10, [
+                        tok("ポッドキャスト", "ポッドキャスト", None, "poddokyasuto", "noun", "podcast", "siaran podcast"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("してみたい", "してみる", None, "shite mitai", "verb", "ingin coba", "ingin mencoba"),
+                        tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
+                        punct("。"),
+                    ]),
+                    (8.30, 9.25, [
+                        tok("イエーイ", "イエーイ", None, "iēi", "interjection", "yeay!", "sorakan gembira (yeay!)"),
+                        punct("！"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s3",
-                9.6,
-                12.6,
-                "はい、見に来てくれて本当にありがとうございます。",
                 "Ya, terima kasih banyak sudah datang menonton.",
                 [
-                    tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
-                    punct("、"),
-                    tok("見に来てくれて", "見に来る", "みにきてくれて", "mi ni kite kurete", "verb", "datang menonton", "berkenan datang menonton"),
-                    tok("本当に", "本当", "ほんとうに", "hontō ni", "adverb", "sungguh", "sungguh; benar-benar"),
-                    tok("ありがとうございます", "ありがとう", None, "arigatō gozaimasu", "interjection", "terima kasih", "terima kasih banyak"),
-                    punct("。"),
+                    (9.35, 10.20, [
+                        tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
+                        punct("、"),
+                    ]),
+                    (11.10, 13.60, [
+                        tok("見に来てくれて", "見に来る", "みにきてくれて", "mi ni kite kurete", "verb", "datang menonton", "berkenan datang menonton"),
+                        tok("本当に", "本当", "ほんとうに", "hontō ni", "adverb", "sungguh", "sungguh; benar-benar"),
+                        tok("ありがとうございます", "ありがとう", None, "arigatō gozaimasu", "interjection", "terima kasih", "terima kasih banyak"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s4",
-                12.8,
-                18.2,
-                "このチャンネルを見てくれてる皆さんは、日本の文化について興味があったりとか、",
                 "Kalian yang menonton channel ini tertarik dengan budaya Jepang,",
                 [
-                    tok("この", "この", None, "kono", "adj", "ini", "ini"),
-                    tok("チャンネル", "チャンネル", None, "channeru", "noun", "channel", "kanal YouTube"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("見てくれてる", "見る", "みてくれてる", "mite kureteru", "verb", "yang menonton", "yang berkenan menonton"),
-                    tok("皆さん", "皆さん", "みなさん", "minasan", "noun", "kalian semua", "semuanya"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    punct("、"),
-                    tok("日本", "日本", "にほん", "Nihon", "noun", "Jepang", "Jepang"),
-                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
-                    tok("文化", "文化", "ぶんか", "bunka", "noun", "budaya", "kebudayaan"),
-                    tok("について", "について", None, "ni tsuite", "particle", "tentang", "mengenai; tentang"),
-                    tok("興味", "興味", "きょうみ", "kyōmi", "noun", "minat", "ketertarikan; minat"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("あったりとか", "ある", None, "attari toka", "verb", "punya seperti", "memiliki hal seperti (-tari toka)"),
-                    punct("、"),
+                    (14.45, 16.45, [
+                        tok("あの", "あの", None, "ano", "interjection", "emm", "kata pengantar"),
+                        punct("、"),
+                        tok("この", "この", None, "kono", "adj", "ini", "ini"),
+                        tok("チャンネル", "チャンネル", None, "channeru", "noun", "channel", "kanal YouTube"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("見てくれてる", "見る", "みてくれてる", "mite kureteru", "verb", "yang menonton", "yang berkenan menonton"),
+                        tok("皆さん", "皆さん", "みなさん", "minasan", "noun", "kalian semua", "semuanya"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        punct("、"),
+                    ]),
+                    (16.60, 18.95, [
+                        tok("日本", "日本", "にほん", "Nihon", "noun", "Jepang", "Jepang"),
+                        tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                        tok("文化", "文化", "ぶんか", "bunka", "noun", "budaya", "kebudayaan"),
+                        tok("について", "について", None, "ni tsuite", "particle", "tentang", "mengenai; tentang"),
+                        tok("興味", "興味", "きょうみ", "kyōmi", "noun", "minat", "ketertarikan; minat"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("あったりとか", "ある", None, "attari toka", "verb", "punya seperti", "memiliki hal seperti"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s5",
-                18.3,
-                22.8,
-                "日本語を勉強してくれてる学生さんが多いと思うんですけど、",
-                "Dan kurasa banyak pelajar yang sedang belajar Bahasa Jepang ya,",
+                "Dan kurasa banyak pelajar yang belajar Bahasa Jepang ya,",
                 [
-                    tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("勉強してくれてる", "勉強する", "べんきょうしてくれてる", "benkyō shite kureteru", "verb", "sedang belajar", "berkenan belajar (勉強する + てくれる)"),
-                    tok("学生さん", "学生", "がくせいさん", "gakusei-san", "noun", "pelajar", "pelajar; murid (ramah)"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("多い", "多い", "おおい", "ōi", "adj", "banyak", "banyak"),
-                    tok("と思う", "と思う", "とおもう", "to omou", "verb", "menurutku", "saya rasa"),
-                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih", "penghubung"),
-                    punct("、"),
+                    (19.15, 21.45, [
+                        tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("勉強してくれてる", "勉強する", "べんきょうしてくれてる", "benkyō shite kureteru", "verb", "sedang belajar", "berkenan belajar"),
+                    ]),
+                    (22.00, 23.90, [
+                        tok("学生さん", "学生", "がくせいさん", "gakusei-san", "noun", "pelajar", "pelajar; murid"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("多い", "多い", "おおい", "ōi", "adj", "banyak", "banyak"),
+                        tok("と思う", "と思う", "とおもう", "to omou", "verb", "menurutku", "saya rasa"),
+                        tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih", "penghubung"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s6",
-                23.0,
-                28.4,
-                "そういう学生さんたちのために「生きた日本語」をお届けしたいと思ってます。",
-                "Demi para pelajar seperti kalian, aku ingin menyampaikan \"Bahasa Jepang yang hidup\".",
+                "Demi para pelajar seperti kalian, aku mau menyampaikan 'Bahasa Jepang yang hidup'.",
                 [
-                    tok("そういう", "そういう", None, "sō iu", "adj", "seperti itu", "yang seperti itu"),
-                    tok("学生さんたち", "学生", "がくせいさんたち", "gakusei-santachi", "noun", "para pelajar", "para murid/pelajar"),
-                    tok("のため", "ため", None, "no tame", "noun", "demi", "untuk; demi"),
-                    tok("に", "に", None, "ni", "particle", "untuk", "partikel tujuan"),
-                    punct("「"),
-                    tok("生きた", "生きる", "いきた", "ikita", "verb", "yang hidup", "hidup; autentik (dari 生きる / ikiru)"),
-                    tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
-                    punct("」"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("お届けしたい", "届ける", "おとどけしたい", "otodoke shitai", "verb", "ingin sampaikan", "ingin menyampaikan (hormat dari 届ける)"),
-                    tok("と思ってます", "と思う", "とおもってます", "to omottemasu", "verb", "berniat", "sedang berniat"),
-                    punct("。"),
+                    (24.45, 26.15, [
+                        tok("そういう", "そういう", None, "sō iu", "adj", "seperti itu", "yang seperti itu"),
+                        tok("学生さんたち", "学生", "がくせいさんたち", "gakusei-santachi", "noun", "para pelajar", "para murid"),
+                        tok("のため", "ため", None, "no tame", "noun", "demi", "untuk; demi"),
+                        tok("に", "に", None, "ni", "particle", "untuk", "untuk"),
+                    ]),
+                    (27.05, 29.30, [
+                        punct("「"),
+                        tok("生きた", "生きる", "いきた", "ikita", "verb", "yang hidup", "hidup; autentik (生きる)"),
+                        tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
+                        punct("」"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("お届けしたい", "届ける", "おとどけしたい", "otodoke shitai", "verb", "ingin sampaikan", "ingin menyampaikan (届ける)"),
+                        tok("と思ってます", "と思う", "とおもってます", "to omottemasu", "verb", "berniat", "sedang berniat"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s7",
-                28.5,
-                33.4,
-                "なので、私はこのチャンネルでゆっくり話すことはありません。",
                 "Jadi di channel ini aku tidak akan berbicara pelan-pelan.",
                 [
-                    tok("なので", "なので", None, "nanode", "conj", "karena itu", "jadi; oleh karena itu"),
-                    punct("、"),
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("この", "この", None, "kono", "adj", "ini", "ini"),
-                    tok("チャンネル", "チャンネル", None, "channeru", "noun", "channel", "kanal"),
-                    tok("で", "で", None, "de", "particle", "di", "di"),
-                    tok("ゆっくり", "ゆっくり", None, "yukkuri", "adverb", "pelan-pelan", "perlahan-lahan"),
-                    tok("話す", "話す", "はなす", "hanasu", "verb", "berbicara", "berbicara"),
-                    tok("こと", "こと", None, "koto", "noun", "hal", "hal"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("ありません", "ある", None, "arimasen", "verb", "tidak ada", "tidak ada (negatif sopan dari ある)"),
-                    punct("。"),
+                    (29.90, 32.30, [
+                        tok("なので", "なので", None, "nanode", "conj", "karena itu", "jadi; oleh karena itu"),
+                        punct("、"),
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("この", "この", None, "kono", "adj", "ini", "ini"),
+                        tok("チャンネル", "チャンネル", None, "channeru", "noun", "channel", "kanal"),
+                        tok("で", "で", None, "de", "particle", "di", "di"),
+                    ]),
+                    (32.70, 34.40, [
+                        tok("ゆっくり", "ゆっくり", None, "yukkuri", "adverb", "pelan-pelan", "perlahan-lahan"),
+                        tok("話す", "話す", "はなす", "hanasu", "verb", "berbicara", "berbicara"),
+                        tok("こと", "こと", None, "koto", "noun", "hal", "hal"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("ありません", "ある", None, "arimasen", "verb", "tidak ada", "tidak ada"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s8",
-                33.5,
-                39.2,
-                "私のいつも話すような自然な日本語をみんなにお届けしたいと思っています。",
-                "Aku ingin membagikan Bahasa Jepang alami seperti caraku berbicara sehari-hari kepada kalian semua.",
+                "Aku mau bagikan Bahasa Jepang alami seperti caraku bicara sehari-hari.",
                 [
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("の", "の", None, "no", "particle", "milik", "partikel subjek klausa"),
-                    tok("いつも", "いつも", None, "itsumo", "adverb", "selalu", "selalu; biasanya"),
-                    tok("話す", "話す", "はなす", "hanasu", "verb", "berbicara", "berbicara"),
-                    tok("ような", "ようだ", None, "yō na", "aux", "seperti", "seperti; bagaikan"),
-                    tok("自然な", "自然だ", "しぜんな", "shizen na", "adj", "alami", "natural; alami"),
-                    tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("みんな", "みんな", None, "minna", "noun", "semuanya", "semua orang"),
-                    tok("に", "に", None, "ni", "particle", "kepada", "kepada"),
-                    tok("お届けしたい", "届ける", "おとどけしたい", "otodoke shitai", "verb", "ingin bagikan", "ingin menyampaikan (hormat)"),
-                    tok("と思っています", "と思う", "とおもっています", "to omotte imasu", "verb", "berniat", "sedang berniat"),
-                    punct("。"),
+                    (34.90, 38.45, [
+                        tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                        tok("の", "の", None, "no", "particle", "milik", "partikel subjek klausa"),
+                        tok("いつも", "いつも", None, "itsumo", "adverb", "selalu", "selalu; biasanya"),
+                        tok("話す", "話す", "はなす", "hanasu", "verb", "berbicara", "berbicara"),
+                        tok("ような", "ようだ", None, "yō na", "aux", "seperti", "seperti; bagaikan"),
+                        tok("自然な", "自然だ", "しぜんな", "shizen na", "adj", "alami", "natural; alami"),
+                        tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("みんな", "みんな", None, "minna", "noun", "semuanya", "semua orang"),
+                        tok("に", "に", None, "ni", "particle", "kepada", "kepada"),
+                        tok("お届けしたい", "届ける", "おとどけしたい", "otodoke shitai", "verb", "ingin bagikan", "ingin menyampaikan"),
+                        tok("と", "と", None, "to", "particle", "bahwa", "partikel kutipan"),
+                    ]),
+                    (38.75, 39.75, [
+                        tok("思っています", "思う", "おもっています", "omotte imasu", "verb", "berniat", "sedang berniat (思う)"),
+                        punct("。"),
+                    ]),
+                    (40.40, 40.80, [
+                        tok("で", "で", None, "de", "conj", "lalu", "lalu"),
+                        punct("、"),
+                    ]),
                 ],
             ),
         ],
     },
-    # ==================== CLIP 6: Sakura Sendai (verified against clip_cc_sakura_sendai_06.mp4) ====================
+    # ==================== CLIP 6: clip_cc_sakura_sendai_06.mp4 ====================
     {
         "clip_id": "clip_cc_sakura_sendai_06",
         "youtube_video_id": "iZ-iJos-R_c",
@@ -1098,145 +1278,172 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "duration_sec": 51.97,
         "status": "published",
         "sentences": [
-            make_sentence(
+            make_locked_sentence(
                 "s1",
-                0.0,
-                3.1,
-                "にぎやかな街だなと思いました。",
                 "Aku pikir ini kota yang ramai ya.",
                 [
-                    tok("にぎやかな", "にぎやかだ", None, "nigiyaka na", "adj", "ramai", "ramai; hidup; meriah"),
-                    tok("街", "街", "まち", "machi", "noun", "kota", "kota; kawasan"),
-                    tok("だな", "だな", None, "da na", "aux", "ya ternyata", "ekspresi kesan dalam hati"),
-                    tok("と思いました", "と思う", "とおもいました", "to omoimashita", "verb", "aku pikir", "merasa; berpikir (lampau dari と思う)"),
-                    punct("。"),
+                    (0.25, 0.90, [
+                        tok("にぎやかな", "にぎやかだ", None, "nigiyaka na", "adj", "ramai", "ramai; hidup; meriah"),
+                    ]),
+                    (1.25, 2.35, [
+                        tok("街", "街", "まち", "machi", "noun", "kota", "kota; kawasan"),
+                        tok("だな", "だな", None, "da na", "aux", "ya ternyata", "ekspresi kesan"),
+                        tok("と", "と", None, "to", "particle", "bahwa", "partikel kutipan"),
+                    ]),
+                    (2.40, 3.50, [
+                        tok("思いました", "思う", "おもいました", "omoimashita", "verb", "aku pikir", "merasa; berpikir (思う)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s2",
-                4.3,
-                11.4,
-                "そして、それと同時に住みやすそうな街だなとも思いました。",
-                "Dan pada saat bersamaan, aku juga merasa kota ini tampak nyaman ditinggali.",
+                "Dan bersamaan dengan itu, kurasa kota ini tampak nyaman ditinggali.",
                 [
-                    tok("そして", "そして", None, "soshite", "conj", "dan lalu", "kemudian; dan"),
-                    punct("、"),
-                    tok("それと同時に", "同時", "それとどうじに", "sore to dōji ni", "adverb", "bersamaan itu", "pada saat yang sama dengan itu"),
-                    tok("住みやすそうな", "住みやすい", "すみやすそうな", "sumiyasusō na", "adj", "tampak nyaman", "terlihat mudah/nyaman ditinggali (住みやすい + そう)"),
-                    tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
-                    tok("だな", "だな", None, "da na", "aux", "ya", "ekspresi kesan"),
-                    tok("とも", "とも", None, "to mo", "particle", "juga bahwa", "juga (kutipan)"),
-                    tok("思いました", "思う", "おもいました", "omoimashita", "verb", "berpikir", "berpikir (lampau dari 思う)"),
-                    punct("。"),
+                    (6.25, 6.80, [
+                        tok("そして", "そして", None, "soshite", "conj", "dan lalu", "kemudian; dan"),
+                        punct("、"),
+                    ]),
+                    (7.80, 8.85, [
+                        tok("それと同時に", "同時", "それとどうじに", "sore to dōji ni", "adverb", "bersamaan itu", "pada saat yang sama"),
+                    ]),
+                    (9.45, 11.45, [
+                        tok("住みやすそうな", "住みやすい", "すみやすそうな", "sumiyasusō na", "adj", "tampak nyaman", "terlihat nyaman ditinggali"),
+                        tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
+                        tok("だな", "だな", None, "da na", "aux", "ya", "ekspresi kesan"),
+                        tok("とも", "とも", None, "to mo", "particle", "juga", "juga (kutipan)"),
+                    ]),
+                    (11.60, 12.40, [
+                        tok("思いました", "思う", "おもいました", "omoimashita", "verb", "aku pikir", "berpikir (思う)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s3",
-                12.9,
-                17.6,
-                "私は普段東京に住んでいるのですが、",
                 "Biasanya aku tinggal di Tokyo, tapi...",
                 [
-                    tok("私", "私", "わたし", "watashi", "noun", "saya", "saya; aku"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("普段", "普段", "ふだん", "fudan", "adverb", "biasanya", "sehari-hari; biasanya"),
-                    tok("東京", "東京", "とうきょう", "Tōkyō", "noun", "Tokyo", "kota Tokyo"),
-                    tok("に", "に", None, "ni", "particle", "di", "partikel lokasi tinggal"),
-                    tok("住んでいる", "住む", "すんでいる", "sunde iru", "verb", "tinggal", "bertempat tinggal (dari 住む / sumu)"),
-                    tok("のですが", "のですが", None, "no desu ga", "aux", "memang tapi", "penghubung sopan"),
-                    punct("、"),
+                    (14.85, 17.40, [
+                        tok("私", "私", "わたし", "watashi", "noun", "saya", "saya; aku"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("普段", "普段", "ふだん", "fudan", "adverb", "biasanya", "sehari-hari; biasanya"),
+                        tok("東京", "東京", "とうきょう", "Tōkyō", "noun", "Tokyo", "kota Tokyo"),
+                        tok("に", "に", None, "ni", "particle", "di", "lokasi tinggal"),
+                        tok("住んでいる", "住む", "すんでいる", "sunde iru", "verb", "tinggal", "bertempat tinggal (住む)"),
+                    ]),
+                    (17.75, 18.50, [
+                        tok("のですが", "のですが", None, "no desu ga", "aux", "memang tapi", "penghubung sopan"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s4",
-                17.9,
-                25.8,
-                "あまり東京観光をしようという気持ちにはなりません。",
                 "Aku jarang terpikir untuk berwisata keliling Tokyo.",
                 [
-                    tok("あまり", "あまり", None, "amari", "adverb", "jarang / tak terlalu", "jarang; tidak terlalu (diikuti negatif)"),
-                    tok("東京観光", "東京観光", "とうきょうかんこう", "Tōkyō kankō", "noun", "wisata Tokyo", "bertamasya/wisata keliling Tokyo"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("しよう", "する", None, "shiyō", "verb", "mau melakukan", "berniat melakukan (volisional する)"),
-                    tok("という", "という", None, "to iu", "particle", "yang berupa", "yang disebut; berupa"),
-                    tok("気持ち", "気持ち", "きもち", "kimochi", "noun", "niat / perasaan", "perasaan; keinginan"),
-                    tok("には", "には", None, "ni wa", "particle", "menjadi", "partikel"),
-                    tok("なりません", "なる", None, "narimasen", "verb", "tidak muncul", "tidak timbul/menjadi (negatif sopan dari なる)"),
-                    punct("。"),
+                    (19.25, 19.90, [
+                        tok("あまり", "あまり", None, "amari", "adverb", "jarang", "jarang; tidak terlalu"),
+                    ]),
+                    (20.50, 22.95, [
+                        tok("東京観光", "東京観光", "とうきょうかんこう", "Tōkyō kankō", "noun", "wisata Tokyo", "wisata keliling Tokyo"),
+                        tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                        tok("しよう", "する", None, "shiyō", "verb", "mau melakukan", "berniat melakukan"),
+                    ]),
+                    (23.55, 24.30, [
+                        tok("という", "という", None, "to iu", "particle", "yang berupa", "yang disebut; berupa"),
+                    ]),
+                    (25.45, 27.00, [
+                        tok("気持ち", "気持ち", "きもち", "kimochi", "noun", "niat / perasaan", "perasaan; niat"),
+                        tok("には", "には", None, "ni wa", "particle", "menjadi", "partikel"),
+                        tok("なりません", "なる", None, "narimasen", "verb", "tidak muncul", "tidak menjadi (なる)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s5",
-                26.8,
-                35.6,
-                "なので、結構家とか、あとは近所を歩くぐらいが多いのですが、",
-                "Jadi paling sering hanya di rumah atau jalan-jalan di sekitar lingkungan saja, tapi...",
+                "Jadi paling sering di rumah atau jalan di sekitar lingkungan saja,",
                 [
-                    tok("なので", "なので", None, "nanode", "conj", "karena itu", "jadi; oleh karena itu"),
-                    punct("、"),
-                    tok("結構", "結構", "けっこう", "kekkō", "adverb", "lumayan sering", "cukup; lumayan"),
-                    tok("家", "家", "いえ", "ie", "noun", "rumah", "rumah"),
-                    tok("とか", "とか", None, "toka", "particle", "seperti", "seperti; atau"),
-                    punct("、"),
-                    tok("あとは", "あと", None, "ato wa", "conj", "atau selebihnya", "selain itu; sisanya"),
-                    tok("近所", "近所", "きんじょ", "kinjo", "noun", "sekitar rumah", "sekitar rumah; tetangga"),
-                    tok("を", "を", None, "o", "particle", "melalui", "partikel lintasan berjalan"),
-                    tok("歩く", "歩く", "あるく", "aruku", "verb", "berjalan kaki", "berjalan kaki"),
-                    tok("ぐらい", "ぐらい", None, "gurai", "particle", "sebatas", "hanya sekitar/sebatas"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("多い", "多い", "おおい", "ōi", "adj", "sering", "banyak; sering"),
-                    tok("のですが", "のですが", None, "no desu ga", "aux", "tapi", "penghubung kontras"),
-                    punct("、"),
+                    (28.50, 29.10, [
+                        tok("なので", "なので", None, "nanode", "conj", "karena itu", "jadi; oleh karena itu"),
+                        punct("、"),
+                    ]),
+                    (29.95, 31.70, [
+                        tok("結構", "結構", "けっこう", "kekkō", "adverb", "lumayan", "cukup; lumayan"),
+                        tok("家", "家", "いえ", "ie", "noun", "rumah", "rumah"),
+                        tok("とか", "とか", None, "toka", "particle", "seperti", "seperti; atau"),
+                        punct("、"),
+                    ]),
+                    (31.90, 32.50, [
+                        tok("あとは", "あと", None, "ato wa", "conj", "atau selebihnya", "selain itu; sisanya"),
+                    ]),
+                    (32.65, 35.15, [
+                        tok("近所", "近所", "きんじょ", "kinjo", "noun", "sekitar rumah", "sekitar rumah; tetangga"),
+                        tok("を", "を", None, "o", "particle", "melalui", "lintasan berjalan"),
+                        tok("歩く", "歩く", "あるく", "aruku", "verb", "berjalan", "berjalan kaki"),
+                        tok("ぐらい", "ぐらい", None, "gurai", "particle", "sebatas", "hanya sebatas"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    ]),
+                    (35.50, 36.80, [
+                        tok("多い", "多い", "おおい", "ōi", "adj", "sering", "banyak; sering"),
+                        tok("のですが", "のですが", None, "no desu ga", "aux", "tapi", "penghubung kontras"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s6",
-                36.3,
-                40.7,
-                "今はこうやって新しい街に来ているので、",
-                "Sekarang karena sedang datang ke kota baru seperti ini,",
+                "Sekarang karena datang ke kota baru seperti ini,",
                 [
-                    tok("今", "今", "いま", "ima", "noun", "sekarang", "sekarang"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("こうやって", "こうやって", None, "kō yatte", "adverb", "seperti ini", "dengan cara begini"),
-                    tok("新しい", "新しい", "あたらしい", "atarashii", "adj", "baru", "baru"),
-                    tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
-                    tok("に", "に", None, "ni", "particle", "ke", "ke"),
-                    tok("来ている", "来る", "きている", "kite iru", "verb", "sedang datang", "sedang berada/datang (dari 来る / kuru)"),
-                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
-                    punct("、"),
+                    (37.70, 39.15, [
+                        tok("ま", "まあ", None, "ma", "interjection", "yah", "kata pengisi ringan"),
+                        punct("、"),
+                        tok("今", "今", "いま", "ima", "noun", "sekarang", "sekarang"),
+                        tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                        tok("こうやって", "こうやって", None, "kō yatte", "adverb", "seperti ini", "dengan cara begini"),
+                    ]),
+                    (39.55, 41.80, [
+                        tok("新しい", "新しい", "あたらしい", "atarashii", "adj", "baru", "baru"),
+                        tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
+                        tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                        tok("来ている", "来る", "きている", "kite iru", "verb", "sedang datang", "sedang berada/datang (来る)"),
+                        tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                        punct("、"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s7",
-                41.1,
-                45.6,
-                "どんなものがあるのかなと思って色々歩いています。",
-                "Aku berjalan-jalan ke berbagai tempat sambil penasaran ada apa saja ya di sini.",
+                "Aku berjalan-jalan ke berbagai tempat sambil penasaran ada apa saja.",
                 [
-                    tok("どんな", "どんな", None, "donna", "adj", "seperti apa", "macam apa; seperti apa"),
-                    tok("もの", "もの", None, "mono", "noun", "hal / benda", "barang; hal"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
-                    tok("のかな", "のかな", None, "no kana", "particle", "ya kira-kira", "ungkapan bertanya-tanya lembut"),
-                    tok("と思って", "と思う", "とおもって", "to omotte", "verb", "sambil berpikir", "berpikir demikian (dari と思う)"),
-                    tok("色々", "色々", "いろいろ", "iroiro", "adverb", "berbagai macam", "bermacam-macam; ke mana-mana"),
-                    tok("歩いています", "歩く", "あるいています", "aruite imasu", "verb", "sedang jalan", "sedang berjalan-jalan (dari 歩く / aruku)"),
-                    punct("。"),
+                    (42.90, 44.60, [
+                        tok("ま", "まあ", None, "ma", "interjection", "yah", "kata pengisi ringan"),
+                        punct("、"),
+                        tok("どんな", "どんな", None, "donna", "adj", "seperti apa", "macam apa"),
+                        tok("もの", "もの", None, "mono", "noun", "hal / benda", "barang; hal"),
+                        tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                        tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
+                        tok("のかな", "のかな", None, "no kana", "particle", "ya kira-kira", "bertanya-tanya lembut"),
+                        tok("と思って", "と思う", "とおもって", "to omotte", "verb", "sambil pikir", "berpikir demikian"),
+                    ]),
+                    (45.15, 46.15, [
+                        tok("色々", "色々", "いろいろ", "iroiro", "adverb", "berbagai macam", "bermacam-macam"),
+                        tok("歩いています", "歩く", "あるいています", "aruite imasu", "verb", "sedang jalan", "sedang berjalan-jalan (歩く)"),
+                        punct("。"),
+                    ]),
                 ],
             ),
-            make_sentence(
+            make_locked_sentence(
                 "s8",
-                46.8,
-                49.8,
-                "新しい街に来ると、",
                 "Kalau datang ke kota baru...",
                 [
-                    tok("新しい", "新しい", "あたらしい", "atarashii", "adj", "baru", "baru"),
-                    tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
-                    tok("に", "に", None, "ni", "particle", "ke", "ke"),
-                    tok("来ると", "来る", "くると", "kuru to", "verb", "kalau datang", "jika/ketika datang (dari 来る)"),
-                    punct("、"),
+                    (48.70, 50.45, [
+                        tok("新しい", "新しい", "あたらしい", "atarashii", "adj", "baru", "baru"),
+                        tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
+                        tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                        tok("来ると", "来る", "くると", "kuru to", "verb", "kalau datang", "jika/ketika datang (来る)"),
+                        punct("、"),
+                    ]),
                 ],
             ),
         ],
@@ -1246,9 +1453,9 @@ CURATED_CLIPS: list[dict[str, Any]] = [
 
 def main() -> int:
     out_path = Path("/home/biladynabhan6/.gemini/antigravity/scratch/gravity-shorts-pwa/data/clips.json")
-    payload = {"version": "2.1", "language_pair": "ja-id", "clips": CURATED_CLIPS}
+    payload = {"version": "2.2", "language_pair": "ja-id", "clips": CURATED_CLIPS}
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Wrote {len(CURATED_CLIPS)} precision-synced CC-BY clips to {out_path}")
+    print(f"Wrote {len(CURATED_CLIPS)} acoustically phrase-locked clips to {out_path}")
     return 0
 
 

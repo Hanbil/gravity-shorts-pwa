@@ -40,17 +40,7 @@ class SlideController {
       <section class="video-zone" aria-label="Video klip ${this.index + 1}">
         <div class="video-stage">
           <video class="native-video" playsinline webkit-playsinline preload="metadata" src="${this.clip.video_url}"></video>
-          <div class="video-scrim-top" aria-hidden="true"></div>
           <div class="video-scrim-bottom" aria-hidden="true"></div>
-
-          <div class="video-hud">
-            <div class="source-pill">
-              <span class="adfree-dot" aria-hidden="true"></span>
-              <span class="hud-channel">${escapeHtml(this.clip.channel_name)}</span>
-              <span class="hud-level">${escapeHtml(this.clip.level || 'JP')}</span>
-            </div>
-            <div class="counter-pill">${this.index + 1} / ${this.total}</div>
-          </div>
 
           <div class="video-subtitle-overlay" aria-live="polite"></div>
           <div class="center-feedback" aria-hidden="true"></div>
@@ -67,7 +57,7 @@ class SlideController {
         <div class="transcript-focus-area">
           <div class="clip-header-strip">
             <h1 class="clip-title">${escapeHtml(this.clip.title)}</h1>
-            <span class="clip-duration-badge">Bebas Iklan • ${durLabel}</span>
+            <span class="clip-duration-badge">${durLabel}</span>
           </div>
 
           <div class="active-card-slot"></div>
@@ -75,7 +65,6 @@ class SlideController {
           <div class="next-preview-card" role="button" tabindex="0">
             <div class="next-preview-label">Kalimat berikutnya</div>
             <div class="next-preview-ja"></div>
-            <div class="next-preview-id"></div>
           </div>
 
           <div class="swipe-cue" aria-hidden="true">
@@ -126,7 +115,6 @@ class SlideController {
     this.activeCardSlot = slide.querySelector('.active-card-slot');
     this.nextPreviewCard = slide.querySelector('.next-preview-card');
     this.nextPreviewJa = slide.querySelector('.next-preview-ja');
-    this.nextPreviewId = slide.querySelector('.next-preview-id');
     this.iconPlay = slide.querySelector('.icon-play');
     this.iconPause = slide.querySelector('.icon-pause');
     this.iconVolOn = slide.querySelector('.icon-vol-on');
@@ -343,10 +331,6 @@ class SlideController {
       this.tokenEntries.push({ token, el: btn });
     });
 
-    const translation = document.createElement('p');
-    translation.className = 'sentence-translation';
-    translation.textContent = sentence.translation_id;
-
     const footer = document.createElement('div');
     footer.className = 'sentence-footer';
 
@@ -391,7 +375,7 @@ class SlideController {
     navGroup.append(btnPrevSent, btnAll, btnNextSent);
     footer.append(ts, navGroup);
 
-    card.append(tokensRow, translation, footer);
+    card.append(tokensRow, footer);
     this.activeCardSlot.innerHTML = '';
     this.activeCardSlot.appendChild(card);
 
@@ -400,11 +384,9 @@ class SlideController {
     if (nextSent) {
       this.nextPreviewCard.querySelector('.next-preview-label').textContent = `Berikutnya (${clamped + 2}/${sents.length}) • Ketuk untuk lompat`;
       this.nextPreviewJa.textContent = nextSent.text_ja;
-      this.nextPreviewId.textContent = nextSent.translation_id;
     } else {
       this.nextPreviewCard.querySelector('.next-preview-label').textContent = 'Akhir klip • Ketuk atau geser ke atas';
       this.nextPreviewJa.textContent = 'Lanjut ke video pendek berikutnya →';
-      this.nextPreviewId.textContent = 'Otomatis lanjut saat video selesai';
     }
   }
 
@@ -423,15 +405,15 @@ class SlideController {
     const progress = Math.max(0, Math.min(1, t / dur));
     this.progressFillEl.style.width = `${(progress * 100).toFixed(2)}%`;
 
-    // Small +0.08s visual lead compensates for compositor latency & visual perception
-    const syncT = t + 0.08;
+    // Exact 50ms acoustically measured timestamps need only a tiny +0.04s visual lead
+    const syncT = t + 0.04;
     const sents = this.clip.sentences;
 
     let activeIdx = -1;
     let displayIdx = 0;
     for (let i = 0; i < sents.length; i++) {
       const s = sents[i];
-      if (syncT >= s.start && syncT <= s.end + 0.08) {
+      if (syncT >= s.start - 0.04 && syncT <= s.end + 0.06) {
         activeIdx = i;
         displayIdx = i;
         break;
@@ -445,14 +427,14 @@ class SlideController {
       this.renderSentenceAt(displayIdx);
     }
 
-    // During silent gaps / countdowns / music interludes, clear spoken glow cleanly
+    // During silent gaps / music interludes, clear spoken glow cleanly
     if (activeIdx === -1) {
       if (this.activeTokenEl) {
         this.activeTokenEl.classList.remove('is-speaking');
         this.activeTokenEl = null;
       }
       const curSent = sents[displayIdx];
-      if (curSent && syncT > curSent.end + 1.4) {
+      if (curSent && syncT > curSent.end + 1.0) {
         this.subtitleOverlayEl.textContent = '';
       }
       return;
@@ -466,16 +448,6 @@ class SlideController {
       if (token.start != null && token.end != null && syncT >= token.start && syncT <= token.end + 0.04) {
         matchedEl = el;
         break;
-      }
-    }
-    // If inside the sentence right between comma pauses, pick the closest active/upcoming token only if within 0.12s
-    if (!matchedEl) {
-      for (let i = 0; i < this.tokenEntries.length; i++) {
-        const { token, el } = this.tokenEntries[i];
-        if (token.start != null && token.end != null && Math.abs(syncT - token.start) <= 0.12) {
-          matchedEl = el;
-          break;
-        }
       }
     }
 
@@ -592,7 +564,7 @@ class GravityShortsApp {
     } catch {
       // ignore stale storage
     }
-    const res = await fetch('./data/clips.json?v=2.1', { cache: 'no-cache' });
+    const res = await fetch('./data/clips.json?v=2.2', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     return Array.isArray(data) ? data : data.clips || [];
@@ -734,16 +706,11 @@ class GravityShortsApp {
         tokensRow.appendChild(btn);
       });
 
-      const tr = document.createElement('p');
-      tr.className = 'sentence-translation';
-      tr.style.marginBottom = '6px';
-      tr.textContent = sent.translation_id;
-
       const ts = document.createElement('div');
       ts.className = 'sentence-ts';
       ts.textContent = `${formatTime(sent.start)} – ${formatTime(sent.end)} • Ketuk kartu untuk lompat`;
 
-      card.append(tokensRow, tr, ts);
+      card.append(tokensRow, ts);
       card.addEventListener('click', () => {
         this.sheetModal.classList.add('hidden');
         slide.seekToSentence(idx, true);
