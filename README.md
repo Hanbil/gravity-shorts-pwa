@@ -1,18 +1,24 @@
-# Gravity Shorts PWA — Kurasi Klip YouTube Bahasa Jepang (30–60 Detik)
+# KlipJepang — Short-Video Belajar Bahasa Jepang (Gravity Moments PWA)
 
-Koleksi klip video pendek belajar Bahasa Jepang (dengan terjemahan & glosa Bahasa Indonesia + Furigana) yang dipotong secara virtual sesuai spesifikasi PRD menggunakan timestamp YouTube (`start_sec` – `end_sec`).
+Mobile-First Web App (PWA) untuk belajar Bahasa Jepang natural lewat feed *short video scrolling* ala TikTok dengan tampilan *split-screen* ala **Gravity (`Moments`)**.
 
-## Struktur Folder
+## Link Live (GitHub Pages — Siap Diakses dari HP Mana Pun)
 
-- `data/clips.json` — Dataset utama siap pakai sesuai skema JSON PRD (`6` klip terkurasi dengan tokenisasi kata, *furigana*, *romaji*, jenis kata/POS, *lemma*, *word-level timestamp*, glosa karaoke, dan terjemahan Bahasa Indonesia).
-- `data/raw_clips.json` — Hasil ekstraksi mentah dari 6 video (18 kandidat klip) sebelum proses kurasi & pengayaan Bahasa Indonesia.
-- `scripts/clip_youtube.py` — Skrip Python untuk mencari video dari channel YouTube, memverifikasi izin *embed*, mengambil transkrip Bahasa Jepang asli, dan memotongnya menjadi kandidat klip 30–60 detik di batas kalimat.
-- `scripts/build_curated_clips.py` — Pembangun `data/clips.json` dengan alokasi *word-level timestamp* proporsional.
-- `scripts/validate_clips.py` — Validator ketat untuk memastikan durasi 30–60 detik, kecocokan token vs kalimat, kelengkapan *furigana* hiragana pada kanji, dan urutan timestamp.
+- **Aplikasi Utama (Feed Short Video):** https://hanbil.github.io/gravity-shorts-pwa/
+- **Admin Review Studio (FR-04):** https://hanbil.github.io/gravity-shorts-pwa/admin.html
+- **Repository GitHub:** https://github.com/Hanbil/gravity-shorts-pwa
+
+## Fitur Utama (MVP v1.0)
+
+- **Split-Screen Gravity Moments Layout (`100dvh`):** Video YouTube 16:9 di atas (potongan virtual 30–60 detik via YouTube IFrame API) + kartu transkrip interaktif *auto-scroll* di bawah + *action rail* vertikal ala TikTok di sisi kanan.
+- **Furigana & Real-Time Karaoke Gloss:** Menampilkan `<ruby>` furigana pada kanji, warna highlight berdasarkan jenis kata (*Part of Speech*), serta glosa Bahasa Indonesia yang muncul *real-time* tepat di bawah kata yang sedang diucapkan.
+- **Kamus Instan (*Tap-to-Lookup Popover*):** Ketuk kata Jepang mana saja untuk *auto-pause* video dan melihat furigana, romaji, jenis kata, bentuk dasar (*lemma*), audio pelafalan Jepang (`ja-JP`), dan arti Bahasa Indonesia lengkap.
+- **PWA Installable:** Bisa dipasang ke *Home Screen* Android Chrome maupun iOS Safari.
+- **Admin Clipper Pipeline (`scripts/clip_youtube.py` + `admin.html`):** Cari video YouTube Bahasa Jepang, cek izin *embed*, ambil transkrip, potong menjadi segmen 30–60 detik di batas kalimat, lalu *review* & ekspor `data/clips.json`.
 
 ## Daftar Klip Terkurasi (`data/clips.json`)
 
-| ID Klip | Channel | Judul Klip | Level | Durasi | Link Langsung ke Timestamp |
+| ID Klip | Channel | Judul Klip | Level | Durasi | Link Timestamp YouTube |
 | :--- | :--- | :--- | :---: | :---: | :--- |
 | `clip_shun_okinawa_01` | Japanese with Shun | Road Trip di Okinawa Bareng Teman | N5-N4 | 51.76s | https://youtu.be/9p2cwooJKXQ?t=69 |
 | `clip_shun_breakfast_02` | Japanese with Shun | Sarapan di Hotel (Kosakata Makanan N5) | N5 | 47.50s | https://youtu.be/KDERBlca1kk?t=55 |
@@ -21,25 +27,15 @@ Koleksi klip video pendek belajar Bahasa Jepang (dengan terjemahan & glosa Bahas
 | `clip_akane_sns_05` | あかね的日本語教室 | Kebiasaan Tanpa Sadar Membuka Instagram | N4-N3 | 42.62s | https://youtu.be/IkLJGoOboeQ?t=165 |
 | `clip_akane_park_06` | あかね的日本語教室 | Jalan-Jalan di Taman Tepi Teluk Tokyo | N4 | 44.91s | https://youtu.be/JUUGVpSa_hU?t=18 |
 
-## Cara Menjalankan Skrip
-
-Mencari & memotong video baru dari channel YouTube atau URL video tertentu:
+## Menjalankan Lokal & Menambah Video Baru
 
 ```bash
-python3 scripts/clip_youtube.py \
-  --channels @JapanesewithShun @the_bitesize_japanese_podcast @Akane-JapaneseClass \
-  --max-per-channel 2 \
-  --out data/raw_clips.json
-```
+# Preview lokal
+python3 -m http.server 8000
 
-Atau dari link video spesifik:
-
-```bash
+# Mencari & memotong klip 30-60 detik dari channel/URL YouTube baru
 python3 scripts/clip_youtube.py --videos "https://www.youtube.com/watch?v=VIDEO_ID" --out data/raw_clips.json
-```
 
-Memvalidasi `data/clips.json`:
-
-```bash
+# Validasi dataset clips.json
 python3 scripts/validate_clips.py data/clips.json
 ```
