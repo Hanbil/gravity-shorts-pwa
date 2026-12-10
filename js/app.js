@@ -183,6 +183,12 @@ class SlideController {
       clearTimeout(this.bufferTimer);
       this.bufferingEl.classList.add('hidden');
     });
+    this.videoEl.addEventListener('seeked', () => {
+      if (this.isActiveSlide) this.syncTime(this.videoEl.currentTime);
+    });
+    this.videoEl.addEventListener('timeupdate', () => {
+      if (this.isActiveSlide) this.syncTime(this.videoEl.currentTime);
+    });
     this.videoEl.addEventListener('ended', () => {
       this._stopRaf();
       this.progressFillEl.style.width = '100%';
@@ -417,28 +423,62 @@ class SlideController {
     const progress = Math.max(0, Math.min(1, t / dur));
     this.progressFillEl.style.width = `${(progress * 100).toFixed(2)}%`;
 
-    let foundIdx = 0;
-    for (let i = 0; i < this.clip.sentences.length; i++) {
-      const s = this.clip.sentences[i];
-      if (t >= s.start - 0.1 && t <= s.end + 0.1) {
-        foundIdx = i;
+    // Small +0.08s visual lead compensates for compositor latency & visual perception
+    const syncT = t + 0.08;
+    const sents = this.clip.sentences;
+
+    let activeIdx = -1;
+    let displayIdx = 0;
+    for (let i = 0; i < sents.length; i++) {
+      const s = sents[i];
+      if (syncT >= s.start && syncT <= s.end + 0.08) {
+        activeIdx = i;
+        displayIdx = i;
         break;
       }
-      if (t >= s.start) foundIdx = i;
+      if (syncT >= s.start) {
+        displayIdx = i;
+      }
     }
 
-    if (foundIdx !== this.activeSentenceIdx) {
-      this.renderSentenceAt(foundIdx);
+    if (displayIdx !== this.activeSentenceIdx) {
+      this.renderSentenceAt(displayIdx);
     }
+
+    // During silent gaps / countdowns / music interludes, clear spoken glow cleanly
+    if (activeIdx === -1) {
+      if (this.activeTokenEl) {
+        this.activeTokenEl.classList.remove('is-speaking');
+        this.activeTokenEl = null;
+      }
+      const curSent = sents[displayIdx];
+      if (curSent && syncT > curSent.end + 1.4) {
+        this.subtitleOverlayEl.textContent = '';
+      }
+      return;
+    }
+
+    this.subtitleOverlayEl.textContent = sents[activeIdx].text_ja;
 
     let matchedEl = null;
     for (let i = 0; i < this.tokenEntries.length; i++) {
       const { token, el } = this.tokenEntries[i];
-      if (token.start != null && token.end != null && t >= token.start - 0.05 && t <= token.end + 0.08) {
+      if (token.start != null && token.end != null && syncT >= token.start && syncT <= token.end + 0.04) {
         matchedEl = el;
         break;
       }
     }
+    // If inside the sentence right between comma pauses, pick the closest active/upcoming token only if within 0.12s
+    if (!matchedEl) {
+      for (let i = 0; i < this.tokenEntries.length; i++) {
+        const { token, el } = this.tokenEntries[i];
+        if (token.start != null && token.end != null && Math.abs(syncT - token.start) <= 0.12) {
+          matchedEl = el;
+          break;
+        }
+      }
+    }
+
     if (matchedEl !== this.activeTokenEl) {
       if (this.activeTokenEl) this.activeTokenEl.classList.remove('is-speaking');
       this.activeTokenEl = matchedEl;
@@ -552,7 +592,7 @@ class GravityShortsApp {
     } catch {
       // ignore stale storage
     }
-    const res = await fetch('./data/clips.json', { cache: 'no-cache' });
+    const res = await fetch('./data/clips.json?v=2.1', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     return Array.isArray(data) ? data : data.clips || [];

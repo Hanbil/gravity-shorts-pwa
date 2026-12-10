@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build PRD-compliant ad-free CC-BY data/clips.json with native MP4 clips and short cards."""
+"""Build precision audio-synced data/clips.json with mora & punctuation-pause karaoke alignment."""
 
 import json
 import re
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 KANJI_RE = re.compile(r"[\u4e00-\u9fff々〆ヵヶ]")
+SMALL_Y_RE = re.compile(r"[ゃゅょぁぃぅぇぉャュョァィゥェォ]")
 KUMI_AVATAR = "https://yt3.ggpht.com/HZr8Nt8E-CF9pjwdgK-hzoWud3A2Sx3mbyMN7d7QhnygTMhw5dQY2ptQexuVLo0fqrGpIi1dog=s176-c-k-c0x00ffffff-no-rj"
 SAKURA_AVATAR = "https://yt3.ggpht.com/sHs2tG92-EcHTSDvgwnBdmWswN6Zl_Hgo3ELodxyn7bFYUGIgHR_BdiKH8FuLrqYAMeKPCbS=s176-c-k-c0x00ffffff-no-rj"
 
@@ -38,34 +39,60 @@ def punct(surface: str) -> dict[str, Any]:
     return tok(surface=surface, lemma=surface, pos="punct")
 
 
+def estimate_mora_weight(token: dict[str, Any]) -> float:
+    """Estimate spoken duration weight in Japanese morae (including natural comma/period pauses)."""
+    surf = token["surface"]
+    if token["pos"] == "punct":
+        if surf in ("、", ","):
+            return 2.2
+        if surf in ("。", "？", "！", "?", "!"):
+            return 3.8
+        return 0.0
+    kana = token["reading"] or surf
+    # Strip combining small y-vowels since they share a mora with preceding kana
+    base = SMALL_Y_RE.sub("", kana)
+    morae = max(len(base), 1)
+    # Slight extra weight for content words vs short single-char particles
+    if token["pos"] == "particle" and morae == 1:
+        return 0.85
+    return float(morae)
+
+
 def assign_word_timestamps(sent_start: float, sent_end: float, tokens: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Assign monotonic proportional timestamps to non-punctuation tokens within sentence bounds."""
-    spoken_indices = [i for i, t in enumerate(tokens) if t["pos"] != "punct"]
-    weights = [max(len(t["reading"] or t["surface"]), 1) for i, t in enumerate(tokens) if t["pos"] != "punct"]
-    total_w = sum(weights) or 1
-    dur = max(sent_end - sent_start, 0.2)
+    """Distribute word timestamps by Japanese mora count and natural punctuation pauses."""
+    weights = []
+    for idx, t in enumerate(tokens):
+        # Trailing sentence-end punctuation doesn't consume time after last spoken word
+        is_trailing_punct = t["pos"] == "punct" and idx == len(tokens) - 1
+        weights.append(0.0 if is_trailing_punct else estimate_mora_weight(t))
+
+    total_w = sum(weights) or 1.0
+    dur = max(sent_end - sent_start, 0.25)
 
     cursor = sent_start
     result = [dict(t) for t in tokens]
-    for pos_idx, tok_idx in enumerate(spoken_indices):
-        share = dur * (weights[pos_idx] / total_w)
-        t_start = round(cursor, 2)
-        t_end = round(sent_end if pos_idx == len(spoken_indices) - 1 else cursor + share, 2)
-        if t_end < t_start:
-            t_end = t_start
-        result[tok_idx]["start"] = t_start
-        result[tok_idx]["end"] = t_end
-        cursor += share
+    last_spoken_idx = max((i for i, t in enumerate(tokens) if t["pos"] != "punct"), default=-1)
 
-    for t in result:
+    for i, t in enumerate(result):
+        share = dur * (weights[i] / total_w)
         if t["pos"] == "punct":
             t["start"] = None
             t["end"] = None
+            cursor += share
+        else:
+            t_start = round(cursor, 2)
+            t_end = round(sent_end if i == last_spoken_idx else cursor + share, 2)
+            if t_end < t_start:
+                t_end = t_start
+            t["start"] = t_start
+            t["end"] = t_end
+            cursor += share
+
     return result
 
 
 def make_sentence(sid: str, start: float, end: float, text_ja: str, translation_id: str, tokens: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build a complete sentence object with auto-aligned word timestamps."""
+    """Build a complete sentence object with mora-aligned word timestamps."""
     return {
         "id": sid,
         "start": round(start, 2),
@@ -77,6 +104,7 @@ def make_sentence(sid: str, start: float, end: float, text_ja: str, translation_
 
 
 CURATED_CLIPS: list[dict[str, Any]] = [
+    # ==================== CLIP 1: Kumi Morning (verified against clip_cc_kumi_morning_01.mp4) ====================
     {
         "clip_id": "clip_cc_kumi_morning_01",
         "youtube_video_id": "elgcH-xnqKQ",
@@ -97,17 +125,19 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "sentences": [
             make_sentence(
                 "s1",
-                0.0,
-                7.6,
-                "今日は一番最初のレッスンが9時半からあるんですね。",
-                "Hari ini pelajaran pertamaku dimulai jam 9.30 pagi lho.",
+                0.4,
+                4.6,
+                "で、今日は一番最初のレッスンが9時半からあるんですね。",
+                "Nah, hari ini pelajaran pertamaku dimulai jam 9.30 lho.",
                 [
+                    tok("で", "で", None, "de", "conj", "nah / lalu", "lalu; nah (penghubung percakapan)"),
+                    punct("、"),
                     tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel penanda topik"),
                     tok("一番", "一番", "いちばん", "ichiban", "adverb", "paling", "nomor satu; paling"),
                     tok("最初", "最初", "さいしょ", "saisho", "noun", "pertama", "awal; pertama kali"),
                     tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
-                    tok("レッスン", "レッスン", None, "ressun", "noun", "pelajaran / kelas", "kelas; les; sesi mengajar"),
+                    tok("レッスン", "レッスン", None, "ressun", "noun", "kelas / les", "pelajaran; kelas mengajar"),
                     tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
                     tok("9時半", "9時半", "くじはん", "kuji han", "noun", "jam 9.30", "pukul setengah sepuluh (9:30)"),
                     tok("から", "から", None, "kara", "particle", "mulai", "mulai dari"),
@@ -118,69 +148,99 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             ),
             make_sentence(
                 "s2",
-                7.6,
-                13.16,
-                "あと30分くらいあるので、私は朝ご飯がないと",
-                "Karena masih ada sekitar 30 menit lagi, dan aku tipe orang yang kalau tidak sarapan...",
+                4.7,
+                7.2,
+                "朝の9時30分からあります。",
+                "Mulai pukul 9.30 pagi.",
                 [
+                    tok("朝", "朝", "あさ", "asa", "noun", "pagi", "pagi hari"),
+                    tok("の", "の", None, "no", "particle", "pada", "partikel penghubung"),
+                    tok("9時30分", "9時30分", "くじさんじゅっぷん", "kuji sanjuppun", "noun", "jam 9.30", "pukul sembilan tiga puluh"),
+                    tok("から", "から", None, "kara", "particle", "mulai", "mulai dari"),
+                    tok("あります", "ある", None, "arimasu", "verb", "ada", "ada (sopan dari ある / aru)"),
+                    punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s3",
+                7.3,
+                10.0,
+                "で、あと30分くらいあるので、",
+                "Jadi karena masih ada sekitar 30 menit lagi,",
+                [
+                    tok("で", "で", None, "de", "conj", "jadi", "lalu; jadi"),
+                    punct("、"),
                     tok("あと", "あと", None, "ato", "adverb", "tersisa", "masih tersisa; tinggal"),
                     tok("30分", "30分", "さんじゅっぷん", "sanjuppun", "noun", "30 menit", "tiga puluh menit"),
                     tok("くらい", "くらい", None, "kurai", "particle", "sekitar", "kira-kira; sekitar"),
                     tok("ある", "ある", None, "aru", "verb", "ada", "ada; tersedia"),
                     tok("ので", "ので", None, "node", "particle", "karena", "karena; sebab"),
                     punct("、"),
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "makan pagi; sarapan"),
-                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("ないと", "ない", None, "nai to", "aux", "kalau tidak ada", "jika tidak ada (kondisional -to)"),
-                ],
-            ),
-            make_sentence(
-                "s3",
-                13.16,
-                18.28,
-                "ちょっとやっていけない人間なので、今から朝ご飯を作っていきたいと思います。",
-                "Tidak bisa bertahan menjalani hari, jadi mulai sekarang aku mau membuat sarapan.",
-                [
-                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
-                    tok("やっていけない", "やっていく", None, "yatte ikenai", "verb", "tak bisa bertahan", "tidak sanggup menjalani (potensial negatif やっていく)"),
-                    tok("人間", "人間", "にんげん", "ningen", "noun", "tipe orang", "manusia; orang"),
-                    tok("なので", "なので", None, "nanode", "particle", "karena", "karena merupakan"),
-                    punct("、"),
-                    tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "mulai sekarang"),
-                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "sarapan"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("作っていきたい", "作る", "つくっていきたい", "tsukutte ikitai", "verb", "ingin membuat", "ingin mulai membuat (dari 作る / tsukuru)"),
-                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "berniat; saya pikir (dari と思う)"),
-                    punct("。"),
                 ],
             ),
             make_sentence(
                 "s4",
-                18.28,
-                24.72,
-                "こんな感じですごい生活感丸出しのキッチンなんですが、お許しください。",
-                "Begini penampakan dapurku yang benar-benar apa adanya, mohon dimaklumi ya.",
+                10.0,
+                13.6,
+                "私はね、朝ご飯がないとちょっとやっていけない人間なので、",
+                "Aku tipe orang yang tidak bisa menjalani hari kalau tidak sarapan,",
                 [
+                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("ね", "ね", None, "ne", "particle", "nih", "partikel pengakrab"),
+                    punct("、"),
+                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "makan pagi; sarapan"),
+                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    tok("ないと", "ない", None, "nai to", "aux", "kalau tak ada", "jika tidak ada (kondisional -to)"),
+                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
+                    tok("やっていけない", "やっていく", None, "yatte ikenai", "verb", "tak kuat jalan", "tidak sanggup bertahan (potensial negatif やっていく)"),
+                    tok("人間", "人間", "にんげん", "ningen", "noun", "tipe orang", "manusia; orang"),
+                    tok("なので", "なので", None, "nanode", "particle", "karena", "karena merupakan"),
+                    punct("、"),
+                ],
+            ),
+            make_sentence(
+                "s5",
+                13.7,
+                16.4,
+                "今から朝ご飯を作っていきたいと思います。",
+                "Mulai sekarang aku mau membuat sarapan.",
+                [
+                    tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "mulai sekarang"),
+                    tok("朝ご飯", "朝ご飯", "あさごはん", "asagohan", "noun", "sarapan", "sarapan"),
+                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    tok("作っていきたい", "作る", "つくっていきたい", "tsukutte ikitai", "verb", "ingin buat", "ingin mulai membuat (dari 作る / tsukuru)"),
+                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "berniat; saya rasa (dari と思う)"),
+                    punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s6",
+                16.8,
+                22.4,
+                "えっと、こんな感じですごい生活感丸出しのキッチンなんですが、お許しください。",
+                "Emm, begini penampakan dapurku yang apa adanya banget, mohon dimaklumi ya.",
+                [
+                    tok("えっと", "えっと", None, "etto", "interjection", "emm", "kata jeda saat berpikir"),
+                    punct("、"),
                     tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "seperti ini"),
-                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilan / suasana", "kesan; suasana"),
+                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "tampilannya", "kesan; suasana"),
                     tok("で", "で", None, "de", "particle", "dengan", "dengan kondisi"),
                     tok("すごい", "すごい", None, "sugoi", "adj", "sangat", "luar biasa; sangat"),
-                    tok("生活感", "生活感", "せいかつかん", "seikatsukan", "noun", "kesan keseharian", "nuansa kehidupan sehari-hari yang apa adanya"),
-                    tok("丸出し", "丸出し", "まるだし", "marudashi", "noun", "terlihat jelas", "terbuka apa adanya; blak-blakan"),
+                    tok("生活感", "生活感", "せいかつかん", "seikatsukan", "noun", "kesan keseharian", "nuansa keseharian rumah yang apa adanya"),
+                    tok("丸出し", "丸出し", "まるだし", "marudashi", "noun", "apa adanya", "terbuka jelas apa adanya"),
                     tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
                     tok("キッチン", "キッチン", None, "kitchin", "noun", "dapur", "dapur"),
-                    tok("なんですが", "なんですが", None, "nan desu ga", "aux", "memang sih tapi", "penghalus kalimat sopan"),
+                    tok("なんですが", "なんですが", None, "nan desu ga", "aux", "memang sih", "penghalus kalimat sopan"),
                     punct("、"),
                     tok("お許しください", "許す", "おゆるしください", "oyurushi kudasai", "verb", "mohon maklumi", "mohon maafkan/maklumi (hormat dari 許す / yurusu)"),
                     punct("。"),
                 ],
             ),
             make_sentence(
-                "s5",
-                24.72,
-                34.2,
+                "s7",
+                23.1,
+                30.2,
                 "今日の朝ご飯は、ご飯と納豆とお味噌汁を食べたいと思います。",
                 "Sarapan hari ini, aku mau makan nasi, natto, dan sup miso.",
                 [
@@ -201,27 +261,39 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s6",
+                "s8",
+                30.9,
                 34.2,
-                43.24,
-                "お味噌汁用のお湯を沸かします。お湯を沸かします。",
-                "Aku merebus air panas untuk sup miso. Merebus air panas.",
+                "お味噌汁用のお湯を沸かします。",
+                "Aku merebus air panas untuk sup miso.",
                 [
                     tok("お味噌汁", "味噌汁", "おみそしる", "omiso-shiru", "noun", "sup miso", "sup miso"),
-                    tok("用", "用", "よう", "yō", "noun", "untuk keperluan", "khusus untuk / keperluan"),
+                    tok("用", "用", "よう", "yō", "noun", "untuk", "khusus untuk / keperluan"),
                     tok("の", "の", None, "no", "particle", "yang", "partikel penghubung"),
                     tok("お湯", "お湯", "おゆ", "oyu", "noun", "air panas", "air panas"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
                     tok("沸かします", "沸かす", "わかします", "wakashimasu", "verb", "merebus", "mendidihkan air (sopan dari 沸かす / wakasu)"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s9",
+                36.5,
+                39.6,
+                "お湯を沸かします。はい。",
+                "Merebus air panas. Ya!",
+                [
                     tok("お湯", "お湯", "おゆ", "oyu", "noun", "air panas", "air panas"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
                     tok("沸かします", "沸かす", "わかします", "wakashimasu", "verb", "merebus", "mendidihkan air (dari 沸かす)"),
+                    punct("。"),
+                    tok("はい", "はい", None, "hai", "interjection", "ya / oke", "iya; oke"),
                     punct("。"),
                 ],
             ),
         ],
     },
+    # ==================== CLIP 2: Kumi Park (verified against clip_cc_kumi_park_02.mp4) ====================
     {
         "clip_id": "clip_cc_kumi_park_02",
         "youtube_video_id": "_MBWAoSS6SU",
@@ -242,8 +314,8 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "sentences": [
             make_sentence(
                 "s1",
-                0.0,
-                5.91,
+                0.2,
+                3.7,
                 "まずはこちらの遊具、何というか知っていますか？",
                 "Pertama, apakah kamu tahu apa nama wahana bermain yang ini?",
                 [
@@ -261,8 +333,8 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             ),
             make_sentence(
                 "s2",
-                5.91,
-                14.5,
+                6.2,
+                10.1,
                 "はい、こちらは滑り台と呼ばれます。",
                 "Ya, yang ini disebut perosotan (suberidai).",
                 [
@@ -278,10 +350,10 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             ),
             make_sentence(
                 "s3",
-                14.5,
-                26.5,
-                "次はこちらの遊具です。はい、こちらの遊具はブランコと呼ばれます。",
-                "Berikutnya wahana yang ini. Ya, wahana ini disebut ayunan (buranko).",
+                10.6,
+                13.3,
+                "次はこちらの遊具です。",
+                "Berikutnya adalah wahana yang ini.",
                 [
                     tok("次", "次", "つぎ", "tsugi", "noun", "berikutnya", "selanjutnya; berikutnya"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
@@ -290,6 +362,31 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana bermain", "alat permainan taman"),
                     tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s4",
+                13.5,
+                16.3,
+                "これは何というか知っていますか？",
+                "Apakah kamu tahu apa nama wahana ini?",
+                [
+                    tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
+                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
+                    tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
+                    tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu (dari 知る)"),
+                    tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
+                    punct("？"),
+                ],
+            ),
+            make_sentence(
+                "s5",
+                20.1,
+                26.1,
+                "はい、こちらの遊具はブランコと呼ばれます。ブランコです。",
+                "Ya, wahana ini disebut ayunan (buranko). Ayunan.",
+                [
                     tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
                     punct("、"),
                     tok("こちら", "こちら", None, "kochira", "noun", "ini", "ini"),
@@ -300,18 +397,23 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
                     tok("呼ばれます", "呼ぶ", "よばれます", "yobaremasu", "verb", "disebut", "disebut (pasif dari 呼ぶ)"),
                     punct("。"),
+                    tok("ブランコ", "ブランコ", None, "buranko", "noun", "ayunan", "ayunan"),
+                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                    punct("。"),
                 ],
             ),
             make_sentence(
-                "s4",
-                26.5,
-                38.22,
-                "今日も安定に私の姉がスペシャルゲストとして来てくれています。",
-                "Hari ini seperti biasa kakak perempuanku hadir sebagai bintang tamu spesial.",
+                "s6",
+                26.7,
+                32.1,
+                "はい、今日も安定に私の姉がスペシャルゲストとして来てくれています。",
+                "Ya, hari ini seperti biasa kakak perempuanku hadir sebagai bintang tamu spesial.",
                 [
+                    tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
+                    punct("、"),
                     tok("今日", "今日", "きょう", "kyō", "noun", "hari ini", "hari ini"),
                     tok("も", "も", None, "mo", "particle", "juga", "juga"),
-                    tok("安定に", "安定", "あんていに", "antei ni", "adverb", "seperti biasa", "konsisten; seperti biasa (bahasa santai)"),
+                    tok("安定に", "安定", "あんていに", "antei ni", "adverb", "seperti biasa", "konsisten; seperti biasa"),
                     tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
                     tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
                     tok("姉", "姉", "あね", "ane", "noun", "kakak perempuan", "kakak perempuan (sendiri)"),
@@ -323,17 +425,40 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s5",
-                38.22,
-                47.5,
-                "これ難しいですね。こちらの遊具はうんていと呼びます。",
-                "Yang ini susah ya. Wahana bermain ini disebut palang bergelantung (untei).",
+                "s7",
+                32.4,
+                37.8,
+                "次はこちらの遊具です。これは何というか知っていますか？",
+                "Berikutnya wahana yang ini. Tahukah kamu apa namanya?",
+                [
+                    tok("次", "次", "つぎ", "tsugi", "noun", "berikutnya", "selanjutnya"),
+                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini"),
+                    tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
+                    tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
+                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                    punct("。"),
+                    tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
+                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("何", "何", "なん", "nan", "noun", "apa", "apa"),
+                    tok("というか", "と言う", None, "to iu ka", "verb", "disebut apa", "disebut apa"),
+                    tok("知っています", "知る", "しっています", "shitte imasu", "verb", "tahu", "tahu"),
+                    tok("か", "か", None, "ka", "particle", "apakah", "partikel tanya"),
+                    punct("？"),
+                ],
+            ),
+            make_sentence(
+                "s8",
+                38.8,
+                46.3,
+                "これ難しいですね。こちらの遊具はうんていと呼びます。うんていです。",
+                "Yang ini susah ya. Wahana ini disebut palang bergelantung (untei). Untei.",
                 [
                     tok("これ", "これ", None, "kore", "noun", "ini", "ini"),
                     tok("難しい", "難しい", "むずかしい", "muzukashii", "adj", "sulit", "sulit; susah"),
                     tok("ですね", "ですね", None, "desu ne", "aux", "ya kan", "penegas sopan"),
                     punct("。"),
-                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini (sopan)"),
+                    tok("こちら", "こちら", None, "kochira", "noun", "yang ini", "ini"),
                     tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
                     tok("遊具", "遊具", "ゆうぐ", "yūgu", "noun", "wahana", "alat bermain"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
@@ -341,14 +466,17 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("と", "と", None, "to", "particle", "sebagai", "partikel sebutan"),
                     tok("呼びます", "呼ぶ", "よびます", "yobimasu", "verb", "menyebut", "memanggil; menyebut (dari 呼ぶ)"),
                     punct("。"),
+                    tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
+                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
+                    punct("。"),
                 ],
             ),
             make_sentence(
-                "s6",
-                47.5,
-                55.97,
+                "s9",
+                46.6,
+                51.4,
                 "私は昔よくこのうんていを使って遊んでいました。",
-                "Dulu waktu kecil aku sering bermain menggunakan palang ini.",
+                "Dulu aku sering bermain menggunakan palang ini.",
                 [
                     tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
@@ -358,12 +486,33 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
                     tok("使って", "使う", "つかって", "tsukatte", "verb", "memakai", "menggunakan (bentuk -te dari 使う / tsukau)"),
-                    tok("遊んでいました", "遊ぶ", "あそんでいました", "asonde imashita", "verb", "bermain", "biasa bermain (lampau kontinu dari 遊ぶ / asobu)"),
+                    tok("遊んでいました", "遊ぶ", "あそんでいました", "asonde imashita", "verb", "bermain", "biasa bermain (dari 遊ぶ / asobu)"),
+                    punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s10",
+                51.8,
+                55.9,
+                "うんていをしすぎて、よく手に豆ができていました。",
+                "Saking sering main palang, tanganku sering kapalan.",
+                [
+                    tok("うんてい", "うんてい", None, "untei", "noun", "monkey bars", "palang bergelantung"),
+                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    tok("しすぎて", "する", None, "shisugite", "verb", "terlalu sering", "melakukan berlebihan (する + すぎる)"),
+                    punct("、"),
+                    tok("よく", "よく", None, "yoku", "adverb", "sering", "sering kali"),
+                    tok("手", "手", "て", "te", "noun", "tangan", "tangan"),
+                    tok("に", "に", None, "ni", "particle", "di", "pada / di"),
+                    tok("豆", "豆", "まめ", "mame", "noun", "kapalan / lecet", "lepuh atau kapalan di tangan (secara harfiah: kacang)"),
+                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    tok("できていました", "できる", None, "dekite imashita", "verb", "terbentuk", "muncul; terbentuk (dari できる)"),
                     punct("。"),
                 ],
             ),
         ],
     },
+    # ==================== CLIP 3: Kumi Dentist (verified against clip_cc_kumi_dentist_03.mp4) ====================
     {
         "clip_id": "clip_cc_kumi_dentist_03",
         "youtube_video_id": "u2G04wHzcx8",
@@ -385,45 +534,55 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             make_sentence(
                 "s1",
                 0.0,
-                8.5,
-                "もう2月になりましたね。私の誕生日も2月にあるので、今月はすごいワクワクしてるんですけど",
-                "Sudah masuk bulan Februari ya. Karena ulang tahunku juga di bulan Februari, bulan ini aku super bersemangat sih...",
+                1.7,
+                "ね、早いね。",
+                "Iya kan, cepat sekali ya (waktu berlalu).",
                 [
-                    tok("もう", "もう", None, "mō", "adverb", "sudah", "sudah"),
-                    tok("2月", "2月", "にがつ", "nigatsu", "noun", "Februari", "bulan Februari"),
-                    tok("に", "に", None, "ni", "particle", "menjadi", "partikel perubahan"),
-                    tok("なりました", "なる", None, "narimashita", "verb", "telah menjadi", "menjadi (lampau sopan dari なる / naru)"),
-                    tok("ね", "ね", None, "ne", "particle", "ya", "partikel penegas"),
-                    punct("。"),
-                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
-                    tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
-                    tok("誕生日", "誕生日", "たんじょうび", "tanjōbi", "noun", "ulang tahun", "hari ulang tahun"),
-                    tok("も", "も", None, "mo", "particle", "juga", "juga"),
-                    tok("2月", "2月", "にがつ", "nigatsu", "noun", "Februari", "Februari"),
-                    tok("に", "に", None, "ni", "particle", "di", "partikel waktu"),
-                    tok("ある", "ある", None, "aru", "verb", "ada", "jatuh pada; ada"),
-                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                    tok("ね", "ね", None, "ne", "particle", "ya kan", "partikel penegas"),
                     punct("、"),
-                    tok("今月", "今月", "こんげつ", "kongetsu", "noun", "bulan ini", "bulan ini"),
-                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
-                    tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat; luar biasa"),
-                    tok("ワクワクしてる", "ワクワクする", None, "wakuwaku shiteru", "verb", "bersemangat", "merasa deg-degan antusias / tidak sabar"),
-                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih tapi", "penghubung pengantar"),
+                    tok("早い", "早い", "はやい", "hayai", "adj", "cepat", "cepat berlalu"),
+                    tok("ね", "ね", None, "ne", "particle", "ya", "ya"),
+                    punct("。"),
                 ],
             ),
             make_sentence(
                 "s2",
-                8.5,
-                16.5,
-                "私は最近、ずっと電話したくなくて歯医者さんに電話をしました。",
-                "Baru-baru ini aku akhirnya menelepon dokter gigi yang dari dulu tidak mau kutelepon.",
+                1.7,
+                7.2,
+                "私の誕生日も2月にあるので、ちょっと今月はすごいワクワクしてるんですけど",
+                "Karena ulang tahunku juga di bulan Februari, bulan ini aku super bersemangat sih...",
+                [
+                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                    tok("の", "の", None, "no", "particle", "milik", "partikel kepemilikan"),
+                    tok("誕生日", "誕生日", "たんじょうび", "tanjōbi", "noun", "ulang tahun", "hari ulang tahun"),
+                    tok("も", "も", None, "mo", "particle", "juga", "juga"),
+                    tok("2月", "2月", "にがつ", "nigatsu", "noun", "Februari", "bulan Februari"),
+                    tok("に", "に", None, "ni", "particle", "di", "partikel waktu"),
+                    tok("ある", "ある", None, "aru", "verb", "ada", "jatuh pada; ada"),
+                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                    punct("、"),
+                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "sedikit; agak"),
+                    tok("今月", "今月", "こんげつ", "kongetsu", "noun", "bulan ini", "bulan ini"),
+                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat; luar biasa"),
+                    tok("ワクワクしてる", "ワクワクする", None, "wakuwaku shiteru", "verb", "bersemangat", "deg-degan antusias / tidak sabar"),
+                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih tapi", "penghubung pengantar"),
+                ],
+            ),
+            make_sentence(
+                "s3",
+                7.3,
+                13.8,
+                "私は最近、ずっと電話したくなくて渋ってた歯医者さんに電話をしました。",
+                "Baru-baru ini aku akhirnya menelepon dokter gigi yang dari dulu enggan kutelepon.",
                 [
                     tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
                     tok("最近", "最近", "さいきん", "saikin", "noun", "baru-baru ini", "akhir-akhir ini"),
                     punct("、"),
-                    tok("ずっと", "ずっと", None, "zutto", "adverb", "terus-menerus", "sejak lama; terus-menerus"),
-                    tok("電話したくなくて", "電話する", "でんわしたくなくて", "denwa shitakunakute", "verb", "tidak ingin menelepon", "tidak mau menelepon (dari 電話する)"),
+                    tok("ずっと", "ずっと", None, "zutto", "adverb", "dari dulu", "sejak lama; terus-menerus"),
+                    tok("電話したくなくて", "電話する", "でんわしたくなくて", "denwa shitakunakute", "verb", "tak mau telepon", "tidak ingin menelepon (dari 電話する)"),
+                    tok("渋ってた", "渋る", "しぶってた", "shibutteta", "verb", "menunda-nunda", "enggan; ragu-ragu menunda (dari 渋る / shiburu)"),
                     tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi / klinik gigi"),
                     tok("に", "に", None, "ni", "particle", "ke", "partikel tujuan"),
                     tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
@@ -433,64 +592,97 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s3",
-                16.5,
-                25.1,
-                "私、親知らずが生えててまだ抜いてなくて。アメリカに行くまでに抜きたいんですけど",
-                "Aku punya gigi bungsu yang tumbuh dan belum dicabut. Ingin kucabut sebelum pergi ke Amerika sih...",
+                "s4",
+                14.1,
+                19.1,
+                "えっと私、親知らずがね生えててまだ抜いてなくて。",
+                "Emm aku punya gigi bungsu yang tumbuh dan belum dicabut.",
                 [
+                    tok("えっと", "えっと", None, "etto", "interjection", "emm", "jeda bicara"),
                     tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
                     punct("、"),
                     tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi geraham bungsu"),
                     tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    tok("ね", "ね", None, "ne", "particle", "nih", "partikel pengakrab"),
                     tok("生えてて", "生える", "はえてて", "haetete", "verb", "tumbuh", "sedang tumbuh (dari 生える / haeru)"),
                     tok("まだ", "まだ", None, "mada", "adverb", "belum", "masih; belum"),
                     tok("抜いてなくて", "抜く", "ぬいてなくて", "nuitenakute", "verb", "belum dicabut", "belum mencabut (dari 抜く / nuku)"),
                     punct("。"),
-                    tok("アメリカ", "アメリカ", None, "Amerika", "noun", "Amerika", "Amerika Serikat"),
-                    tok("に", "に", None, "ni", "particle", "ke", "partikel arah"),
-                    tok("行く", "行く", "いく", "iku", "verb", "pergi", "pergi"),
-                    tok("までに", "までに", None, "made ni", "particle", "sebelum / paling lambat", "paling lambat sebelum"),
-                    tok("抜きたい", "抜く", "ぬきたい", "nukitai", "verb", "ingin mencabut", "ingin mencabut (dari 抜く / nuku)"),
-                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih tapi", "penghalus"),
-                ],
-            ),
-            make_sentence(
-                "s4",
-                25.1,
-                34.23,
-                "もう怖がりすぎて、電話かけるのもめっちゃ怖くて、でもやっとこの前電話をして",
-                "Saking penakutnya, bahkan menelepon saja seram banget, tapi akhirnya tempo hari aku berhasil menelepon.",
-                [
-                    tok("もう", "もう", None, "mō", "adverb", "sungguh", "sudah; benar-benar"),
-                    tok("怖がりすぎて", "怖がる", "こわがりすぎて", "kowagarisugite", "verb", "terlalu takut", "terlalu penakut (怖がる + すぎる)"),
-                    punct("、"),
-                    tok("電話かける", "電話をかける", "でんわかける", "denwa kakeru", "verb", "menelepon", "melakukan panggilan telepon"),
-                    tok("の", "の", None, "no", "particle", "hal", "nominalizer"),
-                    tok("も", "も", None, "mo", "particle", "bahkan", "juga; bahkan"),
-                    tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat; banget (kasual)"),
-                    tok("怖くて", "怖い", "こわくて", "kowakute", "adj", "menakutkan", "takut; menyeramkan (dari 怖い / kowai)"),
-                    punct("、"),
-                    tok("でも", "でも", None, "demo", "conj", "tapi", "tetapi"),
-                    tok("やっと", "やっと", None, "yatto", "adverb", "akhirnya", "akhirnya (setelah lama)"),
-                    tok("この前", "この前", "このまえ", "kono mae", "noun", "tempo hari", "tempo hari; belum lama ini"),
-                    tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("して", "する", None, "shite", "verb", "melakukan", "melakukan (-te dari する)"),
                 ],
             ),
             make_sentence(
                 "s5",
-                34.23,
-                43.76,
-                "予約を取って、今度その歯医者さんに行く予約があるんですけど、めっちゃ怖いです。皆さん抜いたことありますか？",
-                "Sudah buat janji untuk ke dokter gigi nanti, tapi aku takut banget. Kalian pernah cabut gigi bungsu?",
+                19.1,
+                22.7,
+                "で、その親知らずをアメリカに行くまでに、抜きたいんですけど",
+                "Nah, gigi bungsu itu ingin kucabut sebelum pergi ke Amerika sih...",
                 [
-                    tok("予約", "予約", "よやく", "yoyaku", "noun", "reservasi / janji", "janji temu; reservasi"),
-                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("取って", "取る", "とって", "totte", "verb", "membuat", "mengambil/membuat janji (dari 取る / toru)"),
+                    tok("で", "で", None, "de", "conj", "nah", "lalu; nah"),
                     punct("、"),
-                    tok("今度", "今度", "こんど", "kondo", "noun", "nanti / kali ini", "lain kali; sebentar lagi"),
+                    tok("その", "その", None, "sono", "adj", "itu", "itu"),
+                    tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi bungsu"),
+                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    tok("アメリカ", "アメリカ", None, "Amerika", "noun", "Amerika", "Amerika Serikat"),
+                    tok("に", "に", None, "ni", "particle", "ke", "partikel arah"),
+                    tok("行く", "行く", "いく", "iku", "verb", "pergi", "pergi"),
+                    tok("までに", "までに", None, "made ni", "particle", "sebelum", "paling lambat sebelum"),
+                    punct("、"),
+                    tok("抜きたい", "抜く", "ぬきたい", "nukitai", "verb", "ingin cabut", "ingin mencabut (dari 抜く)"),
+                    tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih tapi", "penghalus"),
+                ],
+            ),
+            make_sentence(
+                "s6",
+                22.8,
+                28.4,
+                "もう怖がりすぎて、ちょっと電話かけるのもめっちゃ怖くて、渋っててずっと",
+                "Saking penakutnya, menelepon saja seram banget, jadi aku tunda terus.",
+                [
+                    tok("もう", "もう", None, "mō", "adverb", "sungguh", "sudah; benar-benar"),
+                    tok("怖がりすぎて", "怖がる", "こわがりすぎて", "kowagarisugite", "verb", "terlalu takut", "terlalu penakut (怖がる + すぎる)"),
+                    punct("、"),
+                    tok("ちょっと", "ちょっと", None, "chotto", "adverb", "agak", "agak"),
+                    tok("電話かける", "電話をかける", "でんわかける", "denwa kakeru", "verb", "menelepon", "melakukan panggilan telepon"),
+                    tok("の", "の", None, "no", "particle", "hal", "nominalizer"),
+                    tok("も", "も", None, "mo", "particle", "bahkan", "juga; bahkan"),
+                    tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
+                    tok("怖くて", "怖い", "こわくて", "kowakute", "adj", "seram", "takut; menyeramkan (dari 怖い)"),
+                    punct("、"),
+                    tok("渋ってて", "渋る", "しぶってて", "shibuttete", "verb", "menunda", "enggan / ragu-ragu"),
+                    tok("ずっと", "ずっと", None, "zutto", "adverb", "terus", "terus-menerus"),
+                ],
+            ),
+            make_sentence(
+                "s7",
+                28.5,
+                34.6,
+                "でも、やっとこの前、歯医者さんに電話をして予約を取って、",
+                "Tapi akhirnya tempo hari aku berhasil menelepon dokter gigi dan buat janji,",
+                [
+                    tok("でも", "でも", None, "demo", "conj", "tapi", "tetapi"),
+                    punct("、"),
+                    tok("やっと", "やっと", None, "yatto", "adverb", "akhirnya", "akhirnya"),
+                    tok("この前", "この前", "このまえ", "kono mae", "noun", "tempo hari", "belum lama ini; tempo hari"),
+                    punct("、"),
+                    tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi"),
+                    tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                    tok("電話", "電話", "でんわ", "denwa", "noun", "telepon", "telepon"),
+                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    tok("して", "する", None, "shite", "verb", "melakukan", "melakukan (-te dari する)"),
+                    tok("予約", "予約", "よやく", "yoyaku", "noun", "janji temu", "janji temu; reservasi"),
+                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    tok("取って", "取る", "とって", "totte", "verb", "membuat", "mengambil/membuat janji (dari 取る)"),
+                    punct("、"),
+                ],
+            ),
+            make_sentence(
+                "s8",
+                34.6,
+                38.6,
+                "今度その歯医者さんに行く予約があるんですけど、めっちゃ怖いです。",
+                "Sebentar lagi ada jadwal ke dokter gigi itu, takut banget deh.",
+                [
+                    tok("今度", "今度", "こんど", "kondo", "noun", "nanti", "lain kali; sebentar lagi"),
                     tok("その", "その", None, "sono", "adj", "itu", "itu"),
                     tok("歯医者さん", "歯医者", "はいしゃさん", "haisha-san", "noun", "dokter gigi", "dokter gigi"),
                     tok("に", "に", None, "ni", "particle", "ke", "ke"),
@@ -504,15 +696,30 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("怖い", "怖い", "こわい", "kowai", "adj", "takut", "menakutkan; takut"),
                     tok("です", "だ", None, "desu", "aux", "sopan", "kopula sopan"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s9",
+                38.8,
+                42.0,
+                "あの親知らず、皆さん抜いた事がありますかね？",
+                "Gigi bungsu itu, kalian pernah mencabutnya tidak ya?",
+                [
+                    tok("あの", "あの", None, "ano", "adj", "itu", "itu"),
+                    tok("親知らず", "親知らず", "おやしらず", "oyashirazu", "noun", "gigi bungsu", "gigi bungsu"),
+                    punct("、"),
                     tok("皆さん", "皆さん", "みなさん", "minasan", "noun", "kalian semua", "semuanya"),
                     tok("抜いた", "抜く", "ぬいた", "nuita", "verb", "pernah cabut", "mencabut (lampau dari 抜く)"),
-                    tok("こと", "こと", None, "koto", "noun", "pengalaman", "pengalaman"),
+                    tok("事", "事", "こと", "koto", "noun", "pengalaman", "hal; pengalaman"),
+                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
                     tok("ありますか", "ある", None, "arimasu ka", "verb", "apakah ada", "apakah pernah (dari ある)"),
+                    tok("ね", "ね", None, "ne", "particle", "ya", "ya"),
                     punct("？"),
                 ],
             ),
         ],
     },
+    # ==================== CLIP 4: Kumi Lunch (verified against clip_cc_kumi_lunch_04.mp4) ====================
     {
         "clip_id": "clip_cc_kumi_lunch_04",
         "youtube_video_id": "F-5s6p_dmgk",
@@ -533,8 +740,22 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "sentences": [
             make_sentence(
                 "s1",
-                0.0,
-                9.5,
+                0.2,
+                2.8,
+                "ご飯を食べたいと思います。",
+                "Aku mau makan dulu.",
+                [
+                    tok("ご飯", "ご飯", "ごはん", "gohan", "noun", "makan / nasi", "nasi; makanan"),
+                    tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
+                    tok("食べたい", "食べる", "たべたい", "tabetai", "verb", "ingin makan", "ingin makan (dari 食べる)"),
+                    tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya mau/berencana"),
+                    punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s2",
+                3.1,
+                10.2,
                 "今日はこの、ゴマのご飯とお味噌汁と納豆を食べたいと思います。",
                 "Hari ini aku mau makan nasi wijen ini, sup miso, dan natto.",
                 [
@@ -556,14 +777,14 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s2",
-                9.5,
-                21.0,
+                "s3",
+                10.3,
+                15.0,
                 "この後すぐにレッスンがあるので、ちょっと急いで食べていきたいと思います。",
                 "Karena setelah ini langsung ada kelas mengajar, aku mau makan agak cepat ya.",
                 [
                     tok("この後", "この後", "このあと", "kono ato", "noun", "setelah ini", "sesudah ini"),
-                    tok("すぐに", "すぐに", None, "sugu ni", "adverb", "langsung / segera", "segera; langsung"),
+                    tok("すぐに", "すぐに", None, "sugu ni", "adverb", "langsung", "segera; langsung"),
                     tok("レッスン", "レッスン", None, "ressun", "noun", "kelas / les", "kelas; pelajaran"),
                     tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
                     tok("ある", "ある", None, "aru", "verb", "ada", "ada"),
@@ -577,20 +798,29 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s3",
-                21.0,
-                34.5,
-                "今からネイルを変えに行ってきたいと思います。今のネイルはこんな感じ。",
-                "Sekarang aku mau pergi ganti nail art. Kuku aku sekarang seperti ini.",
+                "s4",
+                27.0,
+                30.8,
+                "今からネイルを変えに行ってきたいと思います。",
+                "Sekarang aku mau pergi ganti nail art.",
                 [
                     tok("今から", "今から", "いまから", "ima kara", "adverb", "mulai sekarang", "sekarang ini"),
-                    tok("ネイル", "ネイル", None, "neiru", "noun", "nail art / kuku", "perawatan kuku / nail art"),
+                    tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "perawatan kuku / nail art"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
                     tok("変え", "変える", "かえ", "kae", "verb", "mengganti", "mengubah; mengganti (dari 変える / kaeru)"),
                     tok("に", "に", None, "ni", "particle", "untuk", "partikel tujuan"),
-                    tok("行ってきたい", "行ってくる", "いってきたい", "itte kitai", "verb", "ingin pergi lalu kembali", "ingin pergi sebentar (dari 行ってくる)"),
+                    tok("行ってきたい", "行ってくる", "いってきたい", "itte kitai", "verb", "ingin pergi", "ingin pergi sebentar lalu kembali (dari 行ってくる)"),
                     tok("と思います", "と思う", "とおもいます", "to omoimasu", "verb", "berencana", "saya berniat"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s5",
+                31.0,
+                33.4,
+                "今のネイルはこんな感じ。",
+                "Kuku aku sekarang seperti ini.",
+                [
                     tok("今", "今", "いま", "ima", "noun", "sekarang", "sekarang"),
                     tok("の", "の", None, "no", "particle", "saat ini", "partikel penghubung"),
                     tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "kuku / nail art"),
@@ -601,13 +831,37 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s4",
-                34.5,
-                45.0,
+                "s6",
+                33.7,
+                38.6,
+                "もう爪がこんな感じでめっちゃ伸びてしまって、すごい長くて何もできないので、",
+                "Kukuku sudah tumbuh panjang banget begini, sampai susah melakukan apa pun, jadi...",
+                [
+                    tok("もう", "もう", None, "mō", "adverb", "sudah", "sudah"),
+                    tok("爪", "爪", "つめ", "tsume", "noun", "kuku", "kuku jari"),
+                    tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
+                    tok("こんな", "こんな", None, "konna", "adj", "seperti ini", "begini"),
+                    tok("感じ", "感じ", "かんじ", "kanji", "noun", "kondisi", "kesan; kondisi"),
+                    tok("で", "で", None, "de", "particle", "dengan", "dengan"),
+                    tok("めっちゃ", "めっちゃ", None, "metcha", "adverb", "banget", "sangat (kasual)"),
+                    tok("伸びてしまって", "伸びる", "のびてしまって", "nobite shimatte", "verb", "terlanjur panjang", "tumbuh memanjang (伸びる + てしまう)"),
+                    punct("、"),
+                    tok("すごい", "すごい", None, "sugoi", "adverb", "sangat", "sangat"),
+                    tok("長くて", "長い", "ながくて", "nagakute", "adj", "panjang", "panjang (dari 長い / nagai)"),
+                    tok("何も", "何も", "なにも", "nani mo", "adverb", "apa pun tak", "tidak ada apa pun (dengan negatif)"),
+                    tok("できない", "できる", None, "dekinai", "verb", "tidak bisa", "tidak dapat melakukan"),
+                    tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                    punct("、"),
+                ],
+            ),
+            make_sentence(
+                "s7",
+                39.7,
+                45.2,
                 "新しくネイルのデザインを変えるのと、短くしてもらいに行ってきたいと思います。",
                 "Aku mau mengganti desain kukunya yang baru sekaligus minta dipendekkan.",
                 [
-                    tok("新しく", "新しい", "あたらしく", "atarashiku", "adverb", "secara baru", "baru (bentuk adverbia dari 新しい / atarashii)"),
+                    tok("新しく", "新しい", "あたらしく", "atarashiku", "adverb", "secara baru", "baru (dari 新しい / atarashii)"),
                     tok("ネイル", "ネイル", None, "neiru", "noun", "nail art", "nail art"),
                     tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
                     tok("デザイン", "デザイン", None, "dezain", "noun", "desain", "desain; motif"),
@@ -625,9 +879,9 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s5",
-                45.0,
-                51.96,
+                "s8",
+                46.5,
+                50.8,
                 "今日の服はこんな感じです。じゃあ行ってきます。",
                 "Baju hari ini seperti ini. Kalau begitu aku berangkat dulu ya!",
                 [
@@ -640,12 +894,13 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
                     punct("。"),
                     tok("じゃあ", "じゃあ", None, "jā", "conj", "kalau begitu", "nah; kalau begitu"),
-                    tok("行ってきます", "行ってくる", "いってきます", "itte kimasu", "interjection", "aku berangkat ya", "salam pamit saat keluar rumah (aku pergi dan akan kembali)"),
+                    tok("行ってきます", "行ってくる", "いってきます", "itte kimasu", "interjection", "aku berangkat ya", "salam pamit saat keluar rumah"),
                     punct("。"),
                 ],
             ),
         ],
     },
+    # ==================== CLIP 5: Kumi Podcast (verified against clip_cc_kumi_podcast_05.mp4) ====================
     {
         "clip_id": "clip_cc_kumi_podcast_05",
         "youtube_video_id": "we6eAG5TfBw",
@@ -666,17 +921,11 @@ CURATED_CLIPS: list[dict[str, Any]] = [
         "sentences": [
             make_sentence(
                 "s1",
-                0.0,
-                4.59,
-                "みなさんこんにちは、くみです。今回の動画も見に来てくれてありがとうございます。",
-                "Halo semuanya, aku Kumi. Terima kasih sudah datang menonton video kali ini juga.",
+                0.2,
+                3.0,
+                "今回の動画も見に来てくれてありがとうございます。",
+                "Terima kasih sudah datang menonton video kali ini juga.",
                 [
-                    tok("みなさん", "皆さん", None, "minasan", "noun", "semuanya", "semuanya"),
-                    tok("こんにちは", "こんにちは", None, "konnichiha", "interjection", "halo", "halo; selamat siang"),
-                    punct("、"),
-                    tok("くみ", "くみ", None, "Kumi", "noun", "Kumi", "nama kreator (Kumi)"),
-                    tok("です", "だ", None, "desu", "aux", "adalah", "kopula sopan"),
-                    punct("。"),
                     tok("今回", "今回", "こんかい", "konkai", "noun", "kali ini", "kali ini"),
                     tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
                     tok("動画", "動画", "どうが", "dōga", "noun", "video", "video"),
@@ -688,8 +937,8 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             ),
             make_sentence(
                 "s2",
-                4.59,
-                10.0,
+                3.1,
+                8.2,
                 "今回はvlog形式と違ってポッドキャストをしてみたいと思います。",
                 "Kali ini berbeda dari format vlog, aku ingin mencoba membuat podcast.",
                 [
@@ -708,10 +957,25 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             ),
             make_sentence(
                 "s3",
-                10.0,
-                21.04,
-                "このチャンネルを見てくれてる皆さんは、日本の文化に興味があったり日本語を勉強してる学生さんが多いと思うんですけど",
-                "Kalian yang menonton channel ini pasti banyak yang tertarik dengan budaya Jepang atau sedang belajar Bahasa Jepang ya...",
+                9.6,
+                12.6,
+                "はい、見に来てくれて本当にありがとうございます。",
+                "Ya, terima kasih banyak sudah datang menonton.",
+                [
+                    tok("はい", "はい", None, "hai", "interjection", "ya", "ya"),
+                    punct("、"),
+                    tok("見に来てくれて", "見に来る", "みにきてくれて", "mi ni kite kurete", "verb", "datang menonton", "berkenan datang menonton"),
+                    tok("本当に", "本当", "ほんとうに", "hontō ni", "adverb", "sungguh", "sungguh; benar-benar"),
+                    tok("ありがとうございます", "ありがとう", None, "arigatō gozaimasu", "interjection", "terima kasih", "terima kasih banyak"),
+                    punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s4",
+                12.8,
+                18.2,
+                "このチャンネルを見てくれてる皆さんは、日本の文化について興味があったりとか、",
+                "Kalian yang menonton channel ini tertarik dengan budaya Jepang,",
                 [
                     tok("この", "この", None, "kono", "adj", "ini", "ini"),
                     tok("チャンネル", "チャンネル", None, "channeru", "noun", "channel", "kanal YouTube"),
@@ -723,26 +987,37 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("日本", "日本", "にほん", "Nihon", "noun", "Jepang", "Jepang"),
                     tok("の", "の", None, "no", "particle", "dari", "partikel penghubung"),
                     tok("文化", "文化", "ぶんか", "bunka", "noun", "budaya", "kebudayaan"),
-                    tok("に", "に", None, "ni", "particle", "pada", "partikel target minat"),
+                    tok("について", "について", None, "ni tsuite", "particle", "tentang", "mengenai; tentang"),
                     tok("興味", "興味", "きょうみ", "kyōmi", "noun", "minat", "ketertarikan; minat"),
                     tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("あったり", "ある", None, "attari", "verb", "punya seperti", "memiliki (-tari dari ある)"),
+                    tok("あったりとか", "ある", None, "attari toka", "verb", "punya seperti", "memiliki hal seperti (-tari toka)"),
+                    punct("、"),
+                ],
+            ),
+            make_sentence(
+                "s5",
+                18.3,
+                22.8,
+                "日本語を勉強してくれてる学生さんが多いと思うんですけど、",
+                "Dan kurasa banyak pelajar yang sedang belajar Bahasa Jepang ya,",
+                [
                     tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("勉強してる", "勉強する", "べんきょうしてる", "benkyō shiteru", "verb", "sedang belajar", "sedang mempelajari"),
+                    tok("勉強してくれてる", "勉強する", "べんきょうしてくれてる", "benkyō shite kureteru", "verb", "sedang belajar", "berkenan belajar (勉強する + てくれる)"),
                     tok("学生さん", "学生", "がくせいさん", "gakusei-san", "noun", "pelajar", "pelajar; murid (ramah)"),
                     tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
                     tok("多い", "多い", "おおい", "ōi", "adj", "banyak", "banyak"),
                     tok("と思う", "と思う", "とおもう", "to omou", "verb", "menurutku", "saya rasa"),
                     tok("んですけど", "んですけど", None, "n desu kedo", "aux", "sih", "penghubung"),
+                    punct("、"),
                 ],
             ),
             make_sentence(
-                "s4",
-                21.04,
-                35.0,
-                "そういう学生さんたちのために「生きた日本語」をお届けしたいと思ってます。なのでゆっくり話すことはありません。",
-                "Demi para pelajar seperti kalian, aku ingin menyampaikan \"Bahasa Jepang yang hidup\". Jadi di sini aku tidak akan berbicara pelan-pelan.",
+                "s6",
+                23.0,
+                28.4,
+                "そういう学生さんたちのために「生きた日本語」をお届けしたいと思ってます。",
+                "Demi para pelajar seperti kalian, aku ingin menyampaikan \"Bahasa Jepang yang hidup\".",
                 [
                     tok("そういう", "そういう", None, "sō iu", "adj", "seperti itu", "yang seperti itu"),
                     tok("学生さんたち", "学生", "がくせいさんたち", "gakusei-santachi", "noun", "para pelajar", "para murid/pelajar"),
@@ -753,10 +1028,25 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
                     punct("」"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
-                    tok("お届けしたい", "届ける", "おとどけしたい", "otodoke shitai", "verb", "ingin menyampaikan", "ingin mengirimkan/menyampaikan (hormat dari 届ける)"),
-                    tok("と思ってます", "と思う", "とおもってます", "to omottemasu", "verb", "berpikir", "sedang berniat"),
+                    tok("お届けしたい", "届ける", "おとどけしたい", "otodoke shitai", "verb", "ingin sampaikan", "ingin menyampaikan (hormat dari 届ける)"),
+                    tok("と思ってます", "と思う", "とおもってます", "to omottemasu", "verb", "berniat", "sedang berniat"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s7",
+                28.5,
+                33.4,
+                "なので、私はこのチャンネルでゆっくり話すことはありません。",
+                "Jadi di channel ini aku tidak akan berbicara pelan-pelan.",
+                [
                     tok("なので", "なので", None, "nanode", "conj", "karena itu", "jadi; oleh karena itu"),
+                    punct("、"),
+                    tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
+                    tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("この", "この", None, "kono", "adj", "ini", "ini"),
+                    tok("チャンネル", "チャンネル", None, "channeru", "noun", "channel", "kanal"),
+                    tok("で", "で", None, "de", "particle", "di", "di"),
                     tok("ゆっくり", "ゆっくり", None, "yukkuri", "adverb", "pelan-pelan", "perlahan-lahan"),
                     tok("話す", "話す", "はなす", "hanasu", "verb", "berbicara", "berbicara"),
                     tok("こと", "こと", None, "koto", "noun", "hal", "hal"),
@@ -766,18 +1056,18 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s5",
-                35.0,
-                40.88,
+                "s8",
+                33.5,
+                39.2,
                 "私のいつも話すような自然な日本語をみんなにお届けしたいと思っています。",
-                "Aku ingin membagikan Bahasa Jepang yang alami seperti caraku berbicara sehari-hari kepada kalian semua.",
+                "Aku ingin membagikan Bahasa Jepang alami seperti caraku berbicara sehari-hari kepada kalian semua.",
                 [
                     tok("私", "私", "わたし", "watashi", "noun", "aku", "saya; aku"),
                     tok("の", "の", None, "no", "particle", "milik", "partikel subjek klausa"),
                     tok("いつも", "いつも", None, "itsumo", "adverb", "selalu", "selalu; biasanya"),
                     tok("話す", "話す", "はなす", "hanasu", "verb", "berbicara", "berbicara"),
                     tok("ような", "ようだ", None, "yō na", "aux", "seperti", "seperti; bagaikan"),
-                    tok("自然な", "自然だ", "しぜんな", "shizen na", "adj", "alami / natural", "natural; alami"),
+                    tok("自然な", "自然だ", "しぜんな", "shizen na", "adj", "alami", "natural; alami"),
                     tok("日本語", "日本語", "にほんご", "Nihongo", "noun", "Bahasa Jepang", "Bahasa Jepang"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
                     tok("みんな", "みんな", None, "minna", "noun", "semuanya", "semua orang"),
@@ -789,6 +1079,7 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             ),
         ],
     },
+    # ==================== CLIP 6: Sakura Sendai (verified against clip_cc_sakura_sendai_06.mp4) ====================
     {
         "clip_id": "clip_cc_sakura_sendai_06",
         "youtube_video_id": "iZ-iJos-R_c",
@@ -810,19 +1101,28 @@ CURATED_CLIPS: list[dict[str, Any]] = [
             make_sentence(
                 "s1",
                 0.0,
-                14.18,
-                "とてもにぎやかな街だなと思いました。そしてそれと同時に住みやすそうな街だなとも思いました。",
-                "Aku pikir ini kota yang sangat ramai ya. Dan pada saat bersamaan, aku juga merasa kota ini tampak sangat nyaman untuk ditinggali.",
+                3.1,
+                "にぎやかな街だなと思いました。",
+                "Aku pikir ini kota yang ramai ya.",
                 [
-                    tok("とても", "とても", None, "totemo", "adverb", "sangat", "sangat; amat"),
-                    tok("にぎやかな", "にぎやかだ", None, "nigiyaka na", "adj", "ramai / meriah", "ramai; hidup; meriah"),
+                    tok("にぎやかな", "にぎやかだ", None, "nigiyaka na", "adj", "ramai", "ramai; hidup; meriah"),
                     tok("街", "街", "まち", "machi", "noun", "kota", "kota; kawasan"),
                     tok("だな", "だな", None, "da na", "aux", "ya ternyata", "ekspresi kesan dalam hati"),
                     tok("と思いました", "と思う", "とおもいました", "to omoimashita", "verb", "aku pikir", "merasa; berpikir (lampau dari と思う)"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s2",
+                4.3,
+                11.4,
+                "そして、それと同時に住みやすそうな街だなとも思いました。",
+                "Dan pada saat bersamaan, aku juga merasa kota ini tampak nyaman ditinggali.",
+                [
                     tok("そして", "そして", None, "soshite", "conj", "dan lalu", "kemudian; dan"),
-                    tok("それと同時に", "同時", "それとどうじに", "sore to dōji ni", "adverb", "bersamaan dengan itu", "pada saat yang sama dengan itu"),
-                    tok("住みやすそうな", "住みやすい", "すみやすそうな", "sumiyasusō na", "adj", "tampak nyaman ditinggali", "terlihat mudah/nyaman ditinggali (住みやすい + そう)"),
+                    punct("、"),
+                    tok("それと同時に", "同時", "それとどうじに", "sore to dōji ni", "adverb", "bersamaan itu", "pada saat yang sama dengan itu"),
+                    tok("住みやすそうな", "住みやすい", "すみやすそうな", "sumiyasusō na", "adj", "tampak nyaman", "terlihat mudah/nyaman ditinggali (住みやすい + そう)"),
                     tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
                     tok("だな", "だな", None, "da na", "aux", "ya", "ekspresi kesan"),
                     tok("とも", "とも", None, "to mo", "particle", "juga bahwa", "juga (kutipan)"),
@@ -831,11 +1131,11 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                 ],
             ),
             make_sentence(
-                "s2",
-                14.72,
-                26.5,
-                "私は普段東京に住んでいるのですが、あまり東京観光をしようという気持ちにはなりません。",
-                "Biasanya aku tinggal di Tokyo, tapi aku jarang terpikir untuk berwisata keliling Tokyo.",
+                "s3",
+                12.9,
+                17.6,
+                "私は普段東京に住んでいるのですが、",
+                "Biasanya aku tinggal di Tokyo, tapi...",
                 [
                     tok("私", "私", "わたし", "watashi", "noun", "saya", "saya; aku"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
@@ -845,48 +1145,74 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("住んでいる", "住む", "すんでいる", "sunde iru", "verb", "tinggal", "bertempat tinggal (dari 住む / sumu)"),
                     tok("のですが", "のですが", None, "no desu ga", "aux", "memang tapi", "penghubung sopan"),
                     punct("、"),
-                    tok("あまり", "あまり", None, "amari", "adverb", "tidak terlalu", "jarang; tidak terlalu (diikuti negatif)"),
+                ],
+            ),
+            make_sentence(
+                "s4",
+                17.9,
+                25.8,
+                "あまり東京観光をしようという気持ちにはなりません。",
+                "Aku jarang terpikir untuk berwisata keliling Tokyo.",
+                [
+                    tok("あまり", "あまり", None, "amari", "adverb", "jarang / tak terlalu", "jarang; tidak terlalu (diikuti negatif)"),
                     tok("東京観光", "東京観光", "とうきょうかんこう", "Tōkyō kankō", "noun", "wisata Tokyo", "bertamasya/wisata keliling Tokyo"),
                     tok("を", "を", None, "o", "particle", "objek", "partikel objek"),
                     tok("しよう", "する", None, "shiyō", "verb", "mau melakukan", "berniat melakukan (volisional する)"),
                     tok("という", "という", None, "to iu", "particle", "yang berupa", "yang disebut; berupa"),
-                    tok("気持ち", "気持ち", "きもち", "kimochi", "noun", "perasaan / niat", "perasaan; keinginan"),
+                    tok("気持ち", "気持ち", "きもち", "kimochi", "noun", "niat / perasaan", "perasaan; keinginan"),
                     tok("には", "には", None, "ni wa", "particle", "menjadi", "partikel"),
-                    tok("なりません", "なる", None, "narimasen", "verb", "tidak menjadi", "tidak timbul/menjadi (negatif sopan dari なる)"),
+                    tok("なりません", "なる", None, "narimasen", "verb", "tidak muncul", "tidak timbul/menjadi (negatif sopan dari なる)"),
                     punct("。"),
                 ],
             ),
             make_sentence(
-                "s3",
-                26.5,
-                36.5,
-                "なので近所を歩くぐらいが多いのですが、今は新しい街に来ているので",
-                "Jadi biasanya paling sering hanya jalan-jalan di sekitar lingkungan rumah saja, tapi sekarang karena sedang datang ke kota baru...",
+                "s5",
+                26.8,
+                35.6,
+                "なので、結構家とか、あとは近所を歩くぐらいが多いのですが、",
+                "Jadi paling sering hanya di rumah atau jalan-jalan di sekitar lingkungan saja, tapi...",
                 [
                     tok("なので", "なので", None, "nanode", "conj", "karena itu", "jadi; oleh karena itu"),
-                    tok("近所", "近所", "きんじょ", "kinjo", "noun", "lingkungan sekitar", "sekitar rumah; tetangga"),
+                    punct("、"),
+                    tok("結構", "結構", "けっこう", "kekkō", "adverb", "lumayan sering", "cukup; lumayan"),
+                    tok("家", "家", "いえ", "ie", "noun", "rumah", "rumah"),
+                    tok("とか", "とか", None, "toka", "particle", "seperti", "seperti; atau"),
+                    punct("、"),
+                    tok("あとは", "あと", None, "ato wa", "conj", "atau selebihnya", "selain itu; sisanya"),
+                    tok("近所", "近所", "きんじょ", "kinjo", "noun", "sekitar rumah", "sekitar rumah; tetangga"),
                     tok("を", "を", None, "o", "particle", "melalui", "partikel lintasan berjalan"),
                     tok("歩く", "歩く", "あるく", "aruku", "verb", "berjalan kaki", "berjalan kaki"),
-                    tok("ぐらい", "ぐらい", None, "gurai", "particle", "sebatas / kira-kira", "hanya sekitar/sebatas"),
+                    tok("ぐらい", "ぐらい", None, "gurai", "particle", "sebatas", "hanya sekitar/sebatas"),
                     tok("が", "が", None, "ga", "particle", "subjek", "partikel subjek"),
-                    tok("多い", "多い", "おおい", "ōi", "adj", "sering / banyak", "banyak; sering"),
+                    tok("多い", "多い", "おおい", "ōi", "adj", "sering", "banyak; sering"),
                     tok("のですが", "のですが", None, "no desu ga", "aux", "tapi", "penghubung kontras"),
                     punct("、"),
+                ],
+            ),
+            make_sentence(
+                "s6",
+                36.3,
+                40.7,
+                "今はこうやって新しい街に来ているので、",
+                "Sekarang karena sedang datang ke kota baru seperti ini,",
+                [
                     tok("今", "今", "いま", "ima", "noun", "sekarang", "sekarang"),
                     tok("は", "は", None, "wa", "particle", "topik", "partikel topik"),
+                    tok("こうやって", "こうやって", None, "kō yatte", "adverb", "seperti ini", "dengan cara begini"),
                     tok("新しい", "新しい", "あたらしい", "atarashii", "adj", "baru", "baru"),
                     tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
                     tok("に", "に", None, "ni", "particle", "ke", "ke"),
                     tok("来ている", "来る", "きている", "kite iru", "verb", "sedang datang", "sedang berada/datang (dari 来る / kuru)"),
                     tok("ので", "ので", None, "node", "particle", "karena", "karena"),
+                    punct("、"),
                 ],
             ),
             make_sentence(
-                "s4",
-                36.5,
-                51.97,
+                "s7",
+                41.1,
+                45.6,
                 "どんなものがあるのかなと思って色々歩いています。",
-                "Aku berjalan-jalan ke berbagai tempat sambil penasaran, \"Kira-kira ada apa saja ya di sini?\"",
+                "Aku berjalan-jalan ke berbagai tempat sambil penasaran ada apa saja ya di sini.",
                 [
                     tok("どんな", "どんな", None, "donna", "adj", "seperti apa", "macam apa; seperti apa"),
                     tok("もの", "もの", None, "mono", "noun", "hal / benda", "barang; hal"),
@@ -895,8 +1221,22 @@ CURATED_CLIPS: list[dict[str, Any]] = [
                     tok("のかな", "のかな", None, "no kana", "particle", "ya kira-kira", "ungkapan bertanya-tanya lembut"),
                     tok("と思って", "と思う", "とおもって", "to omotte", "verb", "sambil berpikir", "berpikir demikian (dari と思う)"),
                     tok("色々", "色々", "いろいろ", "iroiro", "adverb", "berbagai macam", "bermacam-macam; ke mana-mana"),
-                    tok("歩いています", "歩く", "あるいています", "aruite imasu", "verb", "sedang berjalan", "sedang berjalan-jalan (dari 歩く / aruku)"),
+                    tok("歩いています", "歩く", "あるいています", "aruite imasu", "verb", "sedang jalan", "sedang berjalan-jalan (dari 歩く / aruku)"),
                     punct("。"),
+                ],
+            ),
+            make_sentence(
+                "s8",
+                46.8,
+                49.8,
+                "新しい街に来ると、",
+                "Kalau datang ke kota baru...",
+                [
+                    tok("新しい", "新しい", "あたらしい", "atarashii", "adj", "baru", "baru"),
+                    tok("街", "街", "まち", "machi", "noun", "kota", "kota"),
+                    tok("に", "に", None, "ni", "particle", "ke", "ke"),
+                    tok("来ると", "来る", "くると", "kuru to", "verb", "kalau datang", "jika/ketika datang (dari 来る)"),
+                    punct("、"),
                 ],
             ),
         ],
@@ -906,9 +1246,9 @@ CURATED_CLIPS: list[dict[str, Any]] = [
 
 def main() -> int:
     out_path = Path("/home/biladynabhan6/.gemini/antigravity/scratch/gravity-shorts-pwa/data/clips.json")
-    payload = {"version": "2.0", "language_pair": "ja-id", "clips": CURATED_CLIPS}
+    payload = {"version": "2.1", "language_pair": "ja-id", "clips": CURATED_CLIPS}
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Wrote {len(CURATED_CLIPS)} ad-free CC-BY curated clips to {out_path}")
+    print(f"Wrote {len(CURATED_CLIPS)} precision-synced CC-BY clips to {out_path}")
     return 0
 
 
