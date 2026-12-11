@@ -19,9 +19,16 @@ function shuffleArray(items) {
   return arr;
 }
 
-class RandomClipBag {
-  constructor(pool) {
-    this.pool = pool;
+class ChunkedRandomClipBag {
+  constructor(manifest, overrideClips = null) {
+    this.manifest = manifest;
+    this.overrideClips = overrideClips;
+    this.version = manifest?.version || '4.0';
+    this.chunks = Array.isArray(manifest?.chunks) ? manifest.chunks : [];
+    this.chunkOrder = [];
+    this.chunkCursor = 0;
+    this.loadedCache = new Map();
+    this.inFlight = null;
     this.queue = [];
     this.lastId = null;
     try {
@@ -31,19 +38,97 @@ class RandomClipBag {
     }
   }
 
-  next(recordAsFirst = false) {
-    if (!this.pool.length) return null;
-    if (this.queue.length === 0) {
-      let bag = shuffleArray(this.pool);
-      // Avoid repeating the immediately preceding clip back-to-back
-      if (bag.length > 1 && this.lastId && bag[0].clip_id === this.lastId) {
-        const swapIdx = 1 + Math.floor(Math.random() * (bag.length - 1));
-        [bag[0], bag[swapIdx]] = [bag[swapIdx], bag[0]];
-      }
-      this.queue = bag;
+  async init() {
+    if (this.overrideClips?.length) {
+      this.queue = shuffleArray(this.overrideClips);
+      this._avoidRepeatFront();
+      return;
     }
+    if (!this.chunks.length) throw new Error('Manifest klip kosong');
+    this.chunkOrder = shuffleArray(this.chunks);
+    this.chunkCursor = 0;
+    // Load first random chunk immediately so playback starts in <300ms
+    await this._loadNextChunkIntoQueue(true);
+    // Warm up a second random chunk in background so feeds blend across chunks immediately
+    if (this.chunks.length > 1) {
+      this._ensurePrefetch();
+    }
+  }
+
+  _avoidRepeatFront() {
+    if (this.queue.length > 1 && this.lastId && this.queue[0].clip_id === this.lastId) {
+      const swapIdx = 1 + Math.floor(Math.random() * (this.queue.length - 1));
+      [this.queue[0], this.queue[swapIdx]] = [this.queue[swapIdx], this.queue[0]];
+    }
+  }
+
+  async _fetchChunkClips(chunkMeta) {
+    if (this.loadedCache.has(chunkMeta.id)) {
+      return this.loadedCache.get(chunkMeta.id);
+    }
+    const sep = chunkMeta.url.includes('?') ? '&' : '?';
+    const res = await fetch(`${chunkMeta.url}${sep}v=${encodeURIComponent(this.version)}`, { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`Chunk ${chunkMeta.id} HTTP ${res.status}`);
+    const data = await res.json();
+    const clips = (Array.isArray(data) ? data : data.clips || []).filter((c) => c.status !== 'draft');
+    // Keep up to 6 chunks cached in RAM (~300 clips) so memory stays lean even with 1,000+ clips
+    if (this.loadedCache.size >= 6) {
+      const oldestKey = this.loadedCache.keys().next().value;
+      this.loadedCache.delete(oldestKey);
+    }
+    this.loadedCache.set(chunkMeta.id, clips);
+    return clips;
+  }
+
+  async _loadNextChunkIntoQueue(isInitial = false) {
+    if (this.overrideClips?.length || !this.chunks.length) return;
+    if (this.chunkCursor >= this.chunkOrder.length) {
+      this.chunkOrder = shuffleArray(this.chunks);
+      this.chunkCursor = 0;
+    }
+    const chunkMeta = this.chunkOrder[this.chunkCursor++];
+    const clips = await this._fetchChunkClips(chunkMeta);
+    const shuffled = shuffleArray(clips);
+    if (isInitial || this.queue.length === 0) {
+      this.queue.push(...shuffled);
+      this._avoidRepeatFront();
+    } else {
+      // Interleave newly fetched chunk clips into the upcoming queue for rich cross-chunk variety
+      const head = this.queue.slice(0, 3);
+      const tail = shuffleArray([...this.queue.slice(3), ...shuffled]);
+      this.queue = [...head, ...tail];
+    }
+  }
+
+  _ensurePrefetch() {
+    if (this.overrideClips?.length || this.inFlight || this.chunks.length <= 1) return;
+    this.inFlight = this._loadNextChunkIntoQueue(false)
+      .catch(() => {
+        // retry silently on next slide step
+      })
+      .finally(() => {
+        this.inFlight = null;
+      });
+  }
+
+  next(recordAsFirst = false) {
+    if (this.queue.length === 0) {
+      // Fallback synchronously from any cached clips while next chunk loads
+      const fallbackPool = this.overrideClips?.length
+        ? this.overrideClips
+        : Array.from(this.loadedCache.values()).flat();
+      if (!fallbackPool.length) return null;
+      this.queue = shuffleArray(fallbackPool);
+      this._avoidRepeatFront();
+    }
+
     const chosen = this.queue.shift();
     this.lastId = chosen.clip_id;
+
+    if (this.queue.length < 15) {
+      this._ensurePrefetch();
+    }
+
     if (recordAsFirst) {
       try {
         localStorage.setItem(LAST_FIRST_CLIP_KEY, chosen.clip_id);
@@ -229,6 +314,19 @@ class SlideController {
       if (this.isActiveSlide) {
         this.callbacks.onClipEnded?.(this.slideIndex);
       }
+    });
+    this.videoEl.addEventListener('error', () => {
+      if (!this.isMediaAttached || this._retriedOnce) return;
+      this._retriedOnce = true;
+      setTimeout(() => {
+        if (!this.isMediaAttached) return;
+        this.videoEl.src = this.clip.video_url;
+        this.videoEl.load();
+        if (this.isActiveSlide) {
+          const p = this.videoEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      }, 1200);
     });
   }
 
@@ -601,11 +699,9 @@ class GravityShortsApp {
     this._bindGlobalEvents();
 
     try {
-      const clips = await this._loadClips();
-      this.clipPool = clips.filter((c) => c.status !== 'draft');
-      if (!this.clipPool.length) throw new Error('Daftar klip kosong');
-
-      this.bag = new RandomClipBag(this.clipPool);
+      const { manifest, overrideClips } = await this._loadClipSource();
+      this.bag = new ChunkedRandomClipBag(manifest, overrideClips);
+      await this.bag.init();
       this._initSnapObserver();
 
       // Seed initial 4 random clips (first clip guaranteed different from previous launch!)
@@ -621,22 +717,36 @@ class GravityShortsApp {
     }
   }
 
-  async _loadClips() {
+  async _loadClipSource() {
     try {
       const saved = localStorage.getItem(STORAGE_OVERRIDE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed.clips) && parsed.clips.length && parsed.clips[0].video_url) {
-          return parsed.clips;
+          return {
+            manifest: { version: parsed.version || 'override', chunks: [] },
+            overrideClips: parsed.clips.filter((c) => c.status !== 'draft'),
+          };
         }
       }
     } catch {
       // ignore stale storage
     }
-    const res = await fetch('./data/clips.json?v=3.1', { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return Array.isArray(data) ? data : data.clips || [];
+
+    const res = await fetch('./data/manifest.json?v=4.0', { cache: 'no-cache' });
+    if (res.ok) {
+      const manifest = await res.json();
+      if (Array.isArray(manifest.chunks) && manifest.chunks.length) {
+        return { manifest, overrideClips: null };
+      }
+    }
+
+    // Legacy fallback if manifest.json is absent
+    const legacyRes = await fetch('./data/clips.json?v=3.1', { cache: 'no-cache' });
+    if (!legacyRes.ok) throw new Error(`HTTP ${legacyRes.status}`);
+    const data = await legacyRes.json();
+    const clips = (Array.isArray(data) ? data : data.clips || []).filter((c) => c.status !== 'draft');
+    return { manifest: { version: data.version || '3.1', chunks: [] }, overrideClips: clips };
   }
 
   _initSnapObserver() {

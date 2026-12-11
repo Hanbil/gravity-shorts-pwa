@@ -1,4 +1,4 @@
-const CACHE_NAME = 'klipjepang-pwa-v7';
+const CACHE_NAME = 'klipjepang-pwa-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -45,8 +45,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for clips.json
-  if (url.pathname.endsWith('/data/clips.json')) {
+  // Network-first for manifest & chunk JSONs
+  if (
+    url.pathname.endsWith('/data/manifest.json') ||
+    url.pathname.includes('/data/chunks/') ||
+    url.pathname.endsWith('/data/clips.json')
+  ) {
     event.respondWith(
       fetch(request)
         .then((res) => {

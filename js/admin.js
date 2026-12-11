@@ -34,6 +34,23 @@ async function loadDataset() {
   } catch {
     // ignore storage parse error
   }
+  const manifestRes = await fetch('./data/manifest.json?v=4.0', { cache: 'no-cache' });
+  if (manifestRes.ok) {
+    const manifest = await manifestRes.json();
+    if (Array.isArray(manifest.chunks) && manifest.chunks.length) {
+      const allClips = [];
+      for (const ch of manifest.chunks) {
+        const cRes = await fetch(`${ch.url}?v=${encodeURIComponent(manifest.version || '4.0')}`, { cache: 'no-cache' });
+        if (cRes.ok) {
+          const cData = await cRes.json();
+          allClips.push(...(cData.clips || []));
+        }
+      }
+      dataset = { version: manifest.version || '4.0', language_pair: 'ja-id', clips: allClips };
+      setStatus(`Memuat ${allClips.length} klip dari ${manifest.chunks.length} chunk.`);
+      return;
+    }
+  }
   const res = await fetch('./data/clips.json', { cache: 'no-cache' });
   const data = await res.json();
   dataset = Array.isArray(data) ? { version: '1.0', language_pair: 'ja-id', clips: data } : data;

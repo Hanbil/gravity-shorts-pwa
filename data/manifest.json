@@ -1,0 +1,17 @@
+{
+  "version": "4.1",
+  "language_pair": "ja-id",
+  "total_clips": 96,
+  "chunks": [
+    {
+      "id": "chunk_001",
+      "url": "./data/chunks/chunk_001.json",
+      "count": 56
+    },
+    {
+      "id": "chunk_002",
+      "url": "./data/chunks/chunk_002.json",
+      "count": 40
+    }
+  ]
+}
