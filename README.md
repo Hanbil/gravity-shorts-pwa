@@ -8,13 +8,13 @@ Mobile-First Web App (PWA) untuk belajar Bahasa Jepang natural lewat feed *short
 - **Admin Review Studio (FR-04):** https://hanbil.github.io/gravity-shorts-pwa/admin.html
 - **Repository GitHub:** https://github.com/Hanbil/gravity-shorts-pwa
 
-## Pembaruan v3.0
+## Pembaruan v3.1 (56 Klip Lengkap)
 
-1. **Perpustakaan 43 Klip Video Pendek CC BY 3.0 (39.6 MB total, 424 kalimat, 3,833 kosakata):** Ditambah 37 klip baru lintas 5 channel Jepang (peko peko vlog: 27, Advanced Japanese Academy: 6, SAKURA TIPS: 5, GOLEARN: 4, Odile오딜: 1) sehingga total menjadi **43 klip** siap tonton tanpa iklan.
+1. **Perpustakaan 56 Klip Video Pendek CC BY 3.0 (52.2 MB total, 569 kalimat, 5,343 kosakata):** Penambahan penuh **50 klip baru** (total **56 klip**) lintas 5 channel Jepang (peko peko vlog: 40, Advanced Japanese Academy: 6, SAKURA TIPS: 5, GOLEARN: 4, Odile오딜: 1) siap tonton tanpa iklan.
 2. **Sinkronisasi Audio 50ms & PTS-Reset Trim:** Setiap MP4 dipotong presisi tanpa geser *keyframe* dan timestamp karaoke diselaraskan ke pulau suara (*speech islands*) 50ms.
 3. **Pengalaman Bersih & Tanpa Batas:** Tanpa pop-up sambutan, video pertama acak di setiap sesi, *infinite random scroll* 1-swipe, tanpa overlay HUD atas, serta fokus pada teks Jepang ber-furigana + karaoke glos Bahasa Indonesia real-time + kamus tap instan.
 
-## Daftar 43 Klip Terkurasi & Atribusi Lisensi (`CC BY 3.0`)
+## Daftar 56 Klip Terkurasi & Atribusi Lisensi (`CC BY 3.0`)
 
 Semua klip di bawah dipotong 30–56 detik dari karya asli berlisensi [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/):
 
@@ -53,13 +53,26 @@ Semua klip di bawah dipotong 30–56 detik dari karya asli berlisensi [Creative 
 | 31 | `clip_cc_031` | peko peko vlog | Kenapa Bahasa Jepang Native Terasa Terlalu Cepat? | N3 | 42.6s | 0.83 MB | https://youtu.be/we6eAG5TfBw?t=62 |
 | 32 | `clip_cc_032` | peko peko vlog | Tips Biasakan Telinga dengan Bahasa Jepang Alami | N3 | 41.5s | 1.00 MB | https://youtu.be/we6eAG5TfBw?t=169 |
 | 33 | `clip_cc_033` | peko peko vlog | Mengenal 47 Prefektur Jepang & Kampung Tottori | N4 | 42.1s | 0.85 MB | https://youtu.be/we6eAG5TfBw?t=278 |
-| 34 | `clip_cc_040` | peko peko vlog | Spesial 10 Ribu Subscriber: Terima Kasih Pertanyaannya | N4 | 44.8s | 0.85 MB | https://youtu.be/r3lbOH9ffPo?t=19 |
-| 35 | `clip_cc_041` | peko peko vlog | Refleksi Usia 26: Makin Dewasa, Makin Level Up | N3 | 44.8s | 0.87 MB | https://youtu.be/r3lbOH9ffPo?t=128 |
-| 36 | `clip_cc_042` | peko peko vlog | Setahun Mengajar Bahasa Jepang Online & Murid Dekat | N4 | 43.3s | 0.93 MB | https://youtu.be/r3lbOH9ffPo?t=235 |
-| 37 | `clip_cc_043` | peko peko vlog | Libur Golden Week di Tottori & Ajak Anjing ke Taman | N4 | 44.6s | 0.88 MB | https://youtu.be/rhwsfRr3SKc?t=19 |
-| 38 | `clip_cc_046` | peko peko vlog | Mengajak Murid dari Spanyol Kulineran di Osaka | N4-N3 | 42.8s | 0.88 MB | https://youtu.be/6AKXZGbh19w?t=19 |
-| 39 | `clip_cc_047` | peko peko vlog | Cerita Tentang Hal yang Bikin Ganjal di Hati | N3 | 40.1s | 0.88 MB | https://youtu.be/6AKXZGbh19w?t=127 |
-| 40 | `clip_cc_048` | peko peko vlog | Kesal Karena Video & Thumbnail YouTube Ditiru | N3 | 43.2s | 0.96 MB | https://youtu.be/6AKXZGbh19w?t=232 |
-| 41 | `clip_cc_052` | peko peko vlog | Bunga Valentine & Beda Budaya Valentine di Luar Negeri | N4-N3 | 39.9s | 0.93 MB | https://youtu.be/PzSEtblW-N8?t=18 |
-| 42 | `clip_cc_055` | peko peko vlog | Panasnya Musim Panas di Osaka Mencapai 35 Derajat | N4 | 45.2s | 1.03 MB | https://youtu.be/zwyjGDh2k9k?t=23 |
-| 43 | `clip_cc_056` | peko peko vlog | Topik Obrolan Aman & Tabu Saat Pertama Bertemu | N3 | 41.8s | 0.98 MB | https://youtu.be/zwyjGDh2k9k?t=131 |
+| 34 | `clip_cc_034` | peko peko vlog | Terima Kasih Pesan Hangat & Refreshing Akhir Pekan | N4-N3 | 46.4s | 0.86 MB | https://youtu.be/dR-fYAYk5MI?t=18 |
+| 35 | `clip_cc_035` | peko peko vlog | Tembus 30 Ribu Subscriber! Buka Sesi Tanya Jawab | N4-N3 | 45.8s | 0.93 MB | https://youtu.be/dR-fYAYk5MI?t=126 |
+| 36 | `clip_cc_036` | peko peko vlog | Serunya Tes Psikologi untuk Kenali Diri Sendiri | N3 | 43.9s | 0.88 MB | https://youtu.be/dR-fYAYk5MI?t=233 |
+| 37 | `clip_cc_037` | peko peko vlog | Seminggu Berlalu Cepat & Komentar Hangat Penonton | N4-N3 | 45.5s | 1.04 MB | https://youtu.be/Hr_hG-TImCY?t=19 |
+| 38 | `clip_cc_038` | peko peko vlog | Kosakata Tahun Baru Jepang: Omisoka & Toshi o Kosu | N4-N3 | 46.4s | 1.09 MB | https://youtu.be/Hr_hG-TImCY?t=127 |
+| 39 | `clip_cc_039` | peko peko vlog | Ucapan Kasual 'Akeome' & Tradisi Hatsumode di Jepang | N4-N3 | 41.3s | 0.99 MB | https://youtu.be/Hr_hG-TImCY?t=239 |
+| 40 | `clip_cc_040` | peko peko vlog | Spesial 10 Ribu Subscriber: Terima Kasih Pertanyaannya | N4 | 44.8s | 0.85 MB | https://youtu.be/r3lbOH9ffPo?t=19 |
+| 41 | `clip_cc_041` | peko peko vlog | Refleksi Usia 26: Makin Dewasa, Makin Level Up | N3 | 44.8s | 0.87 MB | https://youtu.be/r3lbOH9ffPo?t=128 |
+| 42 | `clip_cc_042` | peko peko vlog | Setahun Mengajar Bahasa Jepang Online & Murid Dekat | N4 | 43.3s | 0.93 MB | https://youtu.be/r3lbOH9ffPo?t=235 |
+| 43 | `clip_cc_043` | peko peko vlog | Libur Golden Week di Tottori & Ajak Anjing ke Taman | N4 | 44.6s | 0.88 MB | https://youtu.be/rhwsfRr3SKc?t=19 |
+| 44 | `clip_cc_044` | peko peko vlog | Nuansa Eropa di Taman & Impian Punya Anak Kelak | N4-N3 | 44.8s | 0.93 MB | https://youtu.be/rhwsfRr3SKc?t=124 |
+| 45 | `clip_cc_045` | peko peko vlog | Fakta Unik Polandia: Hari Konstitusi 3 Mei & Hari Anak | N3 | 46.5s | 1.01 MB | https://youtu.be/rhwsfRr3SKc?t=233 |
+| 46 | `clip_cc_046` | peko peko vlog | Mengajak Murid dari Spanyol Kulineran di Osaka | N4-N3 | 42.8s | 0.88 MB | https://youtu.be/6AKXZGbh19w?t=19 |
+| 47 | `clip_cc_047` | peko peko vlog | Cerita Tentang Hal yang Bikin Ganjal di Hati | N3 | 40.1s | 0.88 MB | https://youtu.be/6AKXZGbh19w?t=127 |
+| 48 | `clip_cc_048` | peko peko vlog | Kesal Karena Video & Thumbnail YouTube Ditiru | N3 | 43.2s | 0.96 MB | https://youtu.be/6AKXZGbh19w?t=232 |
+| 49 | `clip_cc_049` | peko peko vlog | Alasan Sebulan Vakum Upload & Liburan Bareng Tunangan | N4-N3 | 42.6s | 1.00 MB | https://youtu.be/7nlUSMQKRKQ?t=19 |
+| 50 | `clip_cc_050` | peko peko vlog | Ide Konten Baru: Cerita di Balik Foto Kenangan | N4-N3 | 45.7s | 1.10 MB | https://youtu.be/7nlUSMQKRKQ?t=125 |
+| 51 | `clip_cc_051` | peko peko vlog | Kenangan Pertama ke Luar Negeri & Mendaki di Hawaii | N4 | 41.9s | 0.99 MB | https://youtu.be/7nlUSMQKRKQ?t=234 |
+| 52 | `clip_cc_052` | peko peko vlog | Bunga Valentine & Beda Budaya Valentine di Luar Negeri | N4-N3 | 39.9s | 0.93 MB | https://youtu.be/PzSEtblW-N8?t=18 |
+| 53 | `clip_cc_053` | peko peko vlog | Bahas Tes Kepribadian MBTI Lagi Setelah 3 Tahun | N4-N3 | 45.2s | 0.89 MB | https://youtu.be/PzSEtblW-N8?t=121 |
+| 54 | `clip_cc_054` | peko peko vlog | Penjelasan Singkat 16 Tipe Kepribadian MBTI | N4 | 43.6s | 0.89 MB | https://youtu.be/PzSEtblW-N8?t=228 |
+| 55 | `clip_cc_055` | peko peko vlog | Panasnya Musim Panas di Osaka Mencapai 35 Derajat | N4 | 45.2s | 1.03 MB | https://youtu.be/zwyjGDh2k9k?t=23 |
+| 56 | `clip_cc_056` | peko peko vlog | Topik Obrolan Aman & Tabu Saat Pertama Bertemu | N3 | 41.8s | 0.98 MB | https://youtu.be/zwyjGDh2k9k?t=131 |
