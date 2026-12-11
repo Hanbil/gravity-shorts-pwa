@@ -733,7 +733,7 @@ class GravityShortsApp {
       // ignore stale storage
     }
 
-    const res = await fetch('./data/manifest.json?v=4.0', { cache: 'no-cache' });
+    const res = await fetch('./data/manifest.json?v=4.2', { cache: 'no-cache' });
     if (res.ok) {
       const manifest = await res.json();
       if (Array.isArray(manifest.chunks) && manifest.chunks.length) {
