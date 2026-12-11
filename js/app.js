@@ -633,7 +633,7 @@ class GravityShortsApp {
     } catch {
       // ignore stale storage
     }
-    const res = await fetch('./data/clips.json?v=2.3', { cache: 'no-cache' });
+    const res = await fetch('./data/clips.json?v=3.0', { cache: 'no-cache' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     return Array.isArray(data) ? data : data.clips || [];
