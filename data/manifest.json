@@ -1,112 +1,250 @@
 {
-  "version": "5.0",
+  "version": "5.1",
   "language_pair": "ja-id",
   "total_clips": 1046,
+  "channels": [
+    {
+      "name": "peko peko vlog",
+      "count": 823,
+      "unique_videos": 28,
+      "group": "peko_peko_vlog"
+    },
+    {
+      "name": "GOLDNRUSH PODCAST",
+      "count": 150,
+      "unique_videos": 2,
+      "group": "goldnrush_podcast"
+    },
+    {
+      "name": "Unplugged podcast",
+      "count": 51,
+      "unique_videos": 1,
+      "group": "unplugged_podcast"
+    },
+    {
+      "name": "Advanced Japanese Academy",
+      "count": 6,
+      "unique_videos": 3,
+      "group": "multi_channels"
+    },
+    {
+      "name": "SAKURA TIPS",
+      "count": 5,
+      "unique_videos": 2,
+      "group": "multi_channels"
+    },
+    {
+      "name": "GOLEARN",
+      "count": 4,
+      "unique_videos": 2,
+      "group": "multi_channels"
+    },
+    {
+      "name": "Micaela ミカエラ",
+      "count": 4,
+      "unique_videos": 1,
+      "group": "multi_channels"
+    },
+    {
+      "name": "Odile오딜",
+      "count": 3,
+      "unique_videos": 1,
+      "group": "multi_channels"
+    }
+  ],
   "chunks": [
     {
       "id": "chunk_001",
       "url": "./data/chunks/chunk_001.json",
-      "count": 56
+      "count": 22,
+      "channel_group": "multi_channels",
+      "channels": [
+        "Advanced Japanese Academy",
+        "GOLEARN",
+        "Micaela ミカエラ",
+        "Odile오딜",
+        "SAKURA TIPS"
+      ]
     },
     {
       "id": "chunk_002",
       "url": "./data/chunks/chunk_002.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "unplugged_podcast",
+      "channels": [
+        "Unplugged podcast"
+      ]
     },
     {
       "id": "chunk_003",
       "url": "./data/chunks/chunk_003.json",
-      "count": 50
+      "count": 50,
+      "channel_group": "goldnrush_podcast",
+      "channels": [
+        "GOLDNRUSH PODCAST"
+      ]
     },
     {
       "id": "chunk_004",
       "url": "./data/chunks/chunk_004.json",
-      "count": 50
+      "count": 50,
+      "channel_group": "goldnrush_podcast",
+      "channels": [
+        "GOLDNRUSH PODCAST"
+      ]
     },
     {
       "id": "chunk_005",
       "url": "./data/chunks/chunk_005.json",
-      "count": 50
+      "count": 50,
+      "channel_group": "goldnrush_podcast",
+      "channels": [
+        "GOLDNRUSH PODCAST"
+      ]
     },
     {
       "id": "chunk_006",
       "url": "./data/chunks/chunk_006.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_007",
       "url": "./data/chunks/chunk_007.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_008",
       "url": "./data/chunks/chunk_008.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_009",
       "url": "./data/chunks/chunk_009.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_010",
       "url": "./data/chunks/chunk_010.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_011",
       "url": "./data/chunks/chunk_011.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_012",
       "url": "./data/chunks/chunk_012.json",
-      "count": 50
+      "count": 52,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_013",
       "url": "./data/chunks/chunk_013.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_014",
       "url": "./data/chunks/chunk_014.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_015",
       "url": "./data/chunks/chunk_015.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_016",
       "url": "./data/chunks/chunk_016.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_017",
       "url": "./data/chunks/chunk_017.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_018",
       "url": "./data/chunks/chunk_018.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_019",
       "url": "./data/chunks/chunk_019.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_020",
       "url": "./data/chunks/chunk_020.json",
-      "count": 50
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     },
     {
       "id": "chunk_021",
       "url": "./data/chunks/chunk_021.json",
-      "count": 40
+      "count": 51,
+      "channel_group": "peko_peko_vlog",
+      "channels": [
+        "peko peko vlog"
+      ]
     }
   ]
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'klipjepang-pwa-v13';
+const CACHE_NAME = 'klipjepang-pwa-v14';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const APP_SHELL = [
   './manifest.webmanifest',
   './css/styles.css',
   './js/app.js',
+  './js/clip-bag.js',
   './js/popover.js',
   './js/admin.js',
   './icons/icon.svg',

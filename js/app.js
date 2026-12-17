@@ -1,143 +1,13 @@
 import { DictionaryPopover } from './popover.js';
+import { ChunkedRandomClipBag } from './clip-bag.js';
 
 const STORAGE_OVERRIDE_KEY = 'klipjepang_clips_override_v1';
-const LAST_FIRST_CLIP_KEY = 'klipjepang_last_first_clip_id';
 
 function formatTime(sec) {
   const safe = Math.max(0, Math.floor(sec));
   const m = Math.floor(safe / 60);
   const s = safe % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-function shuffleArray(items) {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-class ChunkedRandomClipBag {
-  constructor(manifest, overrideClips = null) {
-    this.manifest = manifest;
-    this.overrideClips = overrideClips;
-    this.version = manifest?.version || '4.0';
-    this.chunks = Array.isArray(manifest?.chunks) ? manifest.chunks : [];
-    this.chunkOrder = [];
-    this.chunkCursor = 0;
-    this.loadedCache = new Map();
-    this.inFlight = null;
-    this.queue = [];
-    this.lastId = null;
-    try {
-      this.lastId = localStorage.getItem(LAST_FIRST_CLIP_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }
-
-  async init() {
-    if (this.overrideClips?.length) {
-      this.queue = shuffleArray(this.overrideClips);
-      this._avoidRepeatFront();
-      return;
-    }
-    if (!this.chunks.length) throw new Error('Manifest klip kosong');
-    this.chunkOrder = shuffleArray(this.chunks);
-    this.chunkCursor = 0;
-    // Load first random chunk immediately so playback starts in <300ms
-    await this._loadNextChunkIntoQueue(true);
-    // Warm up a second random chunk in background so feeds blend across chunks immediately
-    if (this.chunks.length > 1) {
-      this._ensurePrefetch();
-    }
-  }
-
-  _avoidRepeatFront() {
-    if (this.queue.length > 1 && this.lastId && this.queue[0].clip_id === this.lastId) {
-      const swapIdx = 1 + Math.floor(Math.random() * (this.queue.length - 1));
-      [this.queue[0], this.queue[swapIdx]] = [this.queue[swapIdx], this.queue[0]];
-    }
-  }
-
-  async _fetchChunkClips(chunkMeta) {
-    if (this.loadedCache.has(chunkMeta.id)) {
-      return this.loadedCache.get(chunkMeta.id);
-    }
-    const sep = chunkMeta.url.includes('?') ? '&' : '?';
-    const res = await fetch(`${chunkMeta.url}${sep}v=${encodeURIComponent(this.version)}`, { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`Chunk ${chunkMeta.id} HTTP ${res.status}`);
-    const data = await res.json();
-    const clips = (Array.isArray(data) ? data : data.clips || []).filter((c) => c.status !== 'draft');
-    // Keep up to 6 chunks cached in RAM (~300 clips) so memory stays lean even with 1,000+ clips
-    if (this.loadedCache.size >= 6) {
-      const oldestKey = this.loadedCache.keys().next().value;
-      this.loadedCache.delete(oldestKey);
-    }
-    this.loadedCache.set(chunkMeta.id, clips);
-    return clips;
-  }
-
-  async _loadNextChunkIntoQueue(isInitial = false) {
-    if (this.overrideClips?.length || !this.chunks.length) return;
-    if (this.chunkCursor >= this.chunkOrder.length) {
-      this.chunkOrder = shuffleArray(this.chunks);
-      this.chunkCursor = 0;
-    }
-    const chunkMeta = this.chunkOrder[this.chunkCursor++];
-    const clips = await this._fetchChunkClips(chunkMeta);
-    const shuffled = shuffleArray(clips);
-    if (isInitial || this.queue.length === 0) {
-      this.queue.push(...shuffled);
-      this._avoidRepeatFront();
-    } else {
-      // Interleave newly fetched chunk clips into the upcoming queue for rich cross-chunk variety
-      const head = this.queue.slice(0, 3);
-      const tail = shuffleArray([...this.queue.slice(3), ...shuffled]);
-      this.queue = [...head, ...tail];
-    }
-  }
-
-  _ensurePrefetch() {
-    if (this.overrideClips?.length || this.inFlight || this.chunks.length <= 1) return;
-    this.inFlight = this._loadNextChunkIntoQueue(false)
-      .catch(() => {
-        // retry silently on next slide step
-      })
-      .finally(() => {
-        this.inFlight = null;
-      });
-  }
-
-  next(recordAsFirst = false) {
-    if (this.queue.length === 0) {
-      // Fallback synchronously from any cached clips while next chunk loads
-      const fallbackPool = this.overrideClips?.length
-        ? this.overrideClips
-        : Array.from(this.loadedCache.values()).flat();
-      if (!fallbackPool.length) return null;
-      this.queue = shuffleArray(fallbackPool);
-      this._avoidRepeatFront();
-    }
-
-    const chosen = this.queue.shift();
-    this.lastId = chosen.clip_id;
-
-    if (this.queue.length < 15) {
-      this._ensurePrefetch();
-    }
-
-    if (recordAsFirst) {
-      try {
-        localStorage.setItem(LAST_FIRST_CLIP_KEY, chosen.clip_id);
-      } catch {
-        // ignore storage errors
-      }
-    }
-    return chosen;
-  }
 }
 
 class SlideController {
@@ -733,7 +603,7 @@ class GravityShortsApp {
       // ignore stale storage
     }
 
-    const res = await fetch('./data/manifest.json?v=5.0', { cache: 'no-cache' });
+    const res = await fetch('./data/manifest.json?v=5.1', { cache: 'no-cache' });
     if (res.ok) {
       const manifest = await res.json();
       if (Array.isArray(manifest.chunks) && manifest.chunks.length) {
