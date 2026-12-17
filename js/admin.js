@@ -34,7 +34,7 @@ async function loadDataset() {
   } catch {
     // ignore storage parse error
   }
-  const manifestRes = await fetch('./data/manifest.json?v=4.0', { cache: 'no-cache' });
+  const manifestRes = await fetch('./data/manifest.json?v=5.0', { cache: 'no-cache' });
   if (manifestRes.ok) {
     const manifest = await manifestRes.json();
     if (Array.isArray(manifest.chunks) && manifest.chunks.length) {

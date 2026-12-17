@@ -1,7 +1,7 @@
 {
-  "version": "4.5",
+  "version": "5.0",
   "language_pair": "ja-id",
-  "total_clips": 845,
+  "total_clips": 1046,
   "chunks": [
     {
       "id": "chunk_001",
@@ -86,7 +86,27 @@
     {
       "id": "chunk_017",
       "url": "./data/chunks/chunk_017.json",
-      "count": 39
+      "count": 50
+    },
+    {
+      "id": "chunk_018",
+      "url": "./data/chunks/chunk_018.json",
+      "count": 50
+    },
+    {
+      "id": "chunk_019",
+      "url": "./data/chunks/chunk_019.json",
+      "count": 50
+    },
+    {
+      "id": "chunk_020",
+      "url": "./data/chunks/chunk_020.json",
+      "count": 50
+    },
+    {
+      "id": "chunk_021",
+      "url": "./data/chunks/chunk_021.json",
+      "count": 40
     }
   ]
 }
